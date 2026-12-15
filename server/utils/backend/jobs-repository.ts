@@ -839,7 +839,8 @@ export const createJobRepository = (database: Database.Database) => {
          * Makes an expired job non-downloadable after file cleanup.
          *
          * Clearing both token hashes invalidates emailed links and browser-session downloads while
-         * preserving the public job record for status display.
+         * preserving the public job record for status display. Returns true only when this call
+         * moved the job to `expired`, so a repeat or racing call can skip follow-up work.
          */
         markExpired(internalId: string, now: string): boolean {
             const result = database
@@ -852,7 +853,7 @@ export const createJobRepository = (database: Database.Database) => {
                         email = NULL,
                         output_path = NULL,
                         completed_at = COALESCE(completed_at, ?)
-                    WHERE internal_id = ?
+                    WHERE internal_id = ? AND status <> 'expired'
                 `
                 )
                 .run(now, internalId);
@@ -920,6 +921,37 @@ export const createJobRepository = (database: Database.Database) => {
             // job's address would be scrubbed operationally but left in the history row indefinitely,
             // which is the exact gap the history invariant exists to close.
             history.syncFromJobs();
+        },
+        /**
+         * Records the "Send to my Garmin (coming soon)" tick for a ready split job. Idempotent: a
+         * repeat tick, a reload, or a job that is not a ready split job changes nothing.
+         */
+        recordGarminInterest(publicJobId: string) {
+            database
+                .prepare(
+                    `
+                    INSERT OR IGNORE INTO garmin_interest (public_job_id)
+                    SELECT public_job_id FROM jobs
+                    WHERE public_job_id = ? AND kind = 'split' AND status = 'ready'
+                `
+                )
+                .run(publicJobId);
+        },
+
+        /** Ticks against finished split jobs completed in `[from, to)` — the #29 go/no-go input. */
+        garminInterestRate(from: string, to: string) {
+            return database
+                .prepare(
+                    `
+                    SELECT COUNT(g.public_job_id) AS ticks, COUNT(*) AS finishedSplitJobs
+                    FROM jobs j
+                    LEFT JOIN garmin_interest g ON g.public_job_id = j.public_job_id
+                    WHERE j.kind = 'split'
+                        AND j.status IN ('ready', 'expired')
+                        AND j.completed_at >= ? AND j.completed_at < ?
+                `
+                )
+                .get(from, to) as {ticks: number; finishedSplitJobs: number};
         },
         recordHistoryInspection: history.recordInspection,
         listUploadHistory: history.list

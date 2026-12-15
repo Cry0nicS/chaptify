@@ -193,6 +193,12 @@ export const openDatabase = (storageRoot: string): Database.Database => {
             expires_at TEXT NOT NULL,
             used_at TEXT
         );
+
+        -- Demand gate for watch delivery (#41): one anonymous row per split job whose result page
+        -- ticked "Send to my Garmin (coming soon)". Deliberately holds nothing but the public job id.
+        CREATE TABLE IF NOT EXISTS garmin_interest (
+            public_job_id TEXT PRIMARY KEY
+        );
     `);
             ensureColumn(
                 database,

@@ -45,6 +45,9 @@ The storage root must be writable by both API and worker. It is never served sta
   purges a ready job on request: it forces the job to `expired` (revoking both the emailed link and
   any browser grants), removes the files, and releases the storage reservation — the same end state
   as the retention-window expiry, on demand. Works for both job kinds.
+- `POST /api/jobs/:jobId/garmin-interest` accepts the same-tab browser access credential and records
+  the "Send to my Garmin (coming soon)" tick for a ready split job (anything else is a `404`). See
+  [Garmin Demand Gate](#garmin-demand-gate).
 - `GET /api/health` verifies API runtime, SQLite access, and writable storage.
 - `POST /api/contact` validates a contact-form submission (name, email, topic, message) and
   forwards it via Mailgun to `NUXT_CONTACT_RECIPIENT` with the sender's address as Reply-To.
@@ -132,6 +135,29 @@ unique-uploader and repeat-uploader counts are not answerable after delivery.
 `NOT NULL` on databases created earlier — SQLite cannot alter a constraint in place, and `ensureColumn`
 only adds columns. History writes are best-effort bookkeeping: a failed history write logs a warning
 and never fails an upload or a job transition.
+
+## Garmin Demand Gate
+
+Before building watch delivery (#29), the split result page shows a "Send to my Garmin over Wi‑Fi
+(coming soon)" checkbox. Ticking it inserts one row into `garmin_interest`, keyed by the public job
+id and holding nothing else: no email, no device data, no timestamp. The insert is
+`INSERT OR IGNORE` and only matches a ready split job, so repeat ticks and reloads count once, and
+unticking is not tracked. The status endpoint exposes nothing about it.
+
+The go/no-go rule is: build #29 only if at least 20% of finished split jobs tick it over two weeks.
+"Finished" means the job reached `ready` (it may since have `expired`), counted by `completed_at`.
+Timestamps are stored as ISO strings with milliseconds, so keep that format in the range bounds:
+
+```sql
+SELECT COUNT(g.public_job_id) AS ticks,
+       COUNT(*) AS finished_split_jobs,
+       ROUND(100.0 * COUNT(g.public_job_id) / NULLIF(COUNT(*), 0), 1) AS tick_percent
+FROM jobs j
+LEFT JOIN garmin_interest g ON g.public_job_id = j.public_job_id
+WHERE j.kind = 'split'
+  AND j.status IN ('ready', 'expired')
+  AND j.completed_at >= '2026-07-01T00:00:00.000Z' AND j.completed_at < '2026-07-15T00:00:00.000Z';
+```
 
 ## Processing
 
