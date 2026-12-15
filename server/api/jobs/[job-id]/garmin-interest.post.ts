@@ -12,7 +12,8 @@ const BODY_READ_TIMEOUT_MS = 10_000;
  *
  * Authenticated by the browser job-access token, so only the uploading session can tick. Only a
  * ready split job counts; anything else is a 404. Recording is idempotent, so repeat ticks and
- * reloads are safe. Nothing but the public job id is stored.
+ * reloads are safe. Nothing but the public job id is stored. A watch-bound job already went to a
+ * watch, so its tick would skew the demand rate: a 404 too.
  */
 export default defineEventHandler(async (event) => {
     const {config, jobs} = await createBackendContext();
@@ -51,7 +52,7 @@ export default defineEventHandler(async (event) => {
         hashBrowserJobAccessToken(parsedBody.data.jobAccessToken),
         new Date().toISOString()
     );
-    if (!job || job.kind !== "split") {
+    if (!job || job.kind !== "split" || job.watchDeviceId !== null) {
         throw createError({statusCode: 404, statusMessage: "Not found"});
     }
 

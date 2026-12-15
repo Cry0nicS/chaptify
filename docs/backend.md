@@ -55,7 +55,8 @@ The storage root must be writable by both API and worker. It is never served sta
   any browser grants), removes the files, and releases the storage reservation — the same end state
   as the retention-window expiry, on demand. Works for both job kinds.
 - `POST /api/jobs/:jobId/garmin-interest` accepts the same-tab browser access credential and records
-  the "Send to my Garmin (coming soon)" tick for a ready split job (anything else is a `404`). See
+  the "Send to my Garmin (coming soon)" tick for a ready split job that is not watch-bound
+  (anything else is a `404`). See
   [Garmin Demand Gate](#garmin-demand-gate).
 - `GET /api/health` verifies API runtime, SQLite access, and writable storage.
 - `POST /api/contact` validates a contact-form submission (name, email, topic, message) and
@@ -195,6 +196,9 @@ unticking is not tracked. The status endpoint exposes nothing about it.
 
 The go/no-go rule is: build #29 only if at least 20% of finished split jobs tick it over two weeks.
 "Finished" means the job reached `ready` (it may since have `expired`), counted by `completed_at`.
+Only `markReady` sets `expires_at`, which tells a finished job from one purged before it finished.
+Watch-bound jobs never show the checkbox (the endpoint answers them with `404`), so they are left
+out.
 Timestamps are stored as ISO strings with milliseconds, so keep that format in the range bounds:
 
 ```sql
@@ -204,7 +208,9 @@ SELECT COUNT(g.public_job_id) AS ticks,
 FROM jobs j
 LEFT JOIN garmin_interest g ON g.public_job_id = j.public_job_id
 WHERE j.kind = 'split'
+  AND j.watch_device_id IS NULL
   AND j.status IN ('ready', 'expired')
+  AND j.expires_at IS NOT NULL
   AND j.completed_at >= '2026-07-01T00:00:00.000Z' AND j.completed_at < '2026-07-15T00:00:00.000Z';
 ```
 
