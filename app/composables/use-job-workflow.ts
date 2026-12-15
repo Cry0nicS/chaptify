@@ -253,6 +253,22 @@ export const useJobWorkflow = () => {
         }
     };
 
+    /** Best-effort demand-gate tick (#41); the server records it at most once per job. */
+    const recordGarminInterest = async () => {
+        if (workflow.value.status !== "ready" || !activeJobAccessToken.value) {
+            return;
+        }
+
+        try {
+            await $fetch(
+                `/api/jobs/${encodeURIComponent(workflow.value.job.jobId)}/garmin-interest`,
+                {method: "POST", body: {jobAccessToken: activeJobAccessToken.value}}
+            );
+        } catch {
+            // A lost tick only undercounts interest; it is not worth interrupting the user for.
+        }
+    };
+
     const submitUpload = async () => {
         if (!selectedFile.value || !canSubmit.value || isUploading.value) {
             return;
@@ -343,6 +359,7 @@ export const useJobWorkflow = () => {
         onFileRemoved,
         downloadReadyJob,
         deleteReadyJob,
+        recordGarminInterest,
         submitUpload,
         startOver
     };

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type {JobStatusResponse} from "#shared/utils/types";
-import {computed} from "vue";
+import {computed, ref} from "vue";
 import {guidanceForErrorCode} from "../utils/api-errors";
 import {formatExpiration} from "../utils/date-format";
 
@@ -22,7 +22,17 @@ const emit = defineEmits<{
     download: [];
     startOver: [];
     delete: [];
+    garminInterest: [];
 }>();
+
+// Demand gate (#41): only a tick is reported; unticking is deliberately not tracked.
+const garminInterest = ref(false);
+const onGarminInterest = (checked: boolean | "indeterminate") => {
+    garminInterest.value = checked === true;
+    if (garminInterest.value) {
+        emit("garminInterest");
+    }
+};
 
 const isConvert = computed(() => props.kind === "convert");
 const artifactNoun = computed(() => (isConvert.value ? "converted file" : "chapter ZIP"));
@@ -109,6 +119,13 @@ const emailMessage = computed(() => {
                     Delete file now
                 </UButton>
             </div>
+
+            <UCheckbox
+                v-if="!isConvert && canBrowserDownload"
+                :model-value="garminInterest"
+                label="Send to my Garmin over Wi‑Fi (coming soon)"
+                description="This doesn't exist yet. Tick it if you'd use it, so we know whether to build it. Only the tick is counted; nothing about you or your watch is stored."
+                @update:model-value="onGarminInterest" />
 
             <UAlert
                 v-if="browserDownloadError"

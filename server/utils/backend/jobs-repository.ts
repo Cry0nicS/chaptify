@@ -921,6 +921,37 @@ export const createJobRepository = (database: Database.Database) => {
             // which is the exact gap the history invariant exists to close.
             history.syncFromJobs();
         },
+        /**
+         * Records the "Send to my Garmin (coming soon)" tick for a ready split job. Idempotent: a
+         * repeat tick, a reload, or a job that is not a ready split job changes nothing.
+         */
+        recordGarminInterest(publicJobId: string) {
+            database
+                .prepare(
+                    `
+                    INSERT OR IGNORE INTO garmin_interest (public_job_id)
+                    SELECT public_job_id FROM jobs
+                    WHERE public_job_id = ? AND kind = 'split' AND status = 'ready'
+                `
+                )
+                .run(publicJobId);
+        },
+
+        /** Ticks against finished split jobs completed in `[from, to)` — the #29 go/no-go input. */
+        garminInterestRate(from: string, to: string) {
+            return database
+                .prepare(
+                    `
+                    SELECT COUNT(g.public_job_id) AS ticks, COUNT(*) AS finishedSplitJobs
+                    FROM jobs j
+                    LEFT JOIN garmin_interest g ON g.public_job_id = j.public_job_id
+                    WHERE j.kind = 'split'
+                        AND j.status IN ('ready', 'expired')
+                        AND j.completed_at >= ? AND j.completed_at < ?
+                `
+                )
+                .get(from, to) as {ticks: number; finishedSplitJobs: number};
+        },
         recordHistoryInspection: history.recordInspection,
         listUploadHistory: history.list
     };

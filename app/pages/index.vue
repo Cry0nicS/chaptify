@@ -38,6 +38,7 @@ const {
     onFileRemoved,
     downloadReadyJob,
     deleteReadyJob,
+    recordGarminInterest,
     submitUpload,
     startOver
 } = useJobWorkflow();
@@ -219,6 +220,7 @@ const layers = [
                         :deleted="deleted"
                         @download="downloadReadyJob"
                         @delete="deleteReadyJob"
+                        @garmin-interest="recordGarminInterest"
                         @start-over="startOver" />
                 </div>
 
