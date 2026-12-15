@@ -2,10 +2,12 @@ import Toybox.Application;
 import Toybox.Lang;
 import Toybox.Media;
 
-// Registers the watch, fetches link codes and forgets the watch, which also drops every book.
+// Registers the watch, fetches link codes, removes a book and forgets the watch, which also drops
+// every book.
 class Pairing {
     private var _view as StatusView;
     private var _retried as Boolean = false;
+    private var _bookId as String = "";
 
     function initialize(view as StatusView) {
         _view = view;
@@ -51,6 +53,28 @@ class Pairing {
         } else {
             _view.showCode(linkCode);
         }
+    }
+
+    // The server drops the book from the library first, so the next sync doesn't bring it back.
+    function removeBook(bookId as String) as Void {
+        _bookId = bookId;
+        WatchApi.removeBook(
+            Storage.getValue(WatchApi.TOKEN_KEY) as String,
+            bookId,
+            method(:onBookRemoved)
+        );
+    }
+
+    // 404: the server no longer lists the book either.
+    function onBookRemoved(responseCode as Number, data as Dictionary or String or Null) as Void {
+        if (responseCode != 200 && responseCode != 404) {
+            _view.showError(responseCode);
+            return;
+        }
+
+        Library.forget(_bookId);
+        Library.prune();
+        _view.showMessage(Rez.Strings.Removed);
     }
 
     function forget() as Void {

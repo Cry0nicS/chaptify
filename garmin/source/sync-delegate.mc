@@ -16,6 +16,7 @@ class SyncDelegate extends Communications.SyncDelegate {
     private var _queue as Array<String> = [];
     private var _bookId as String = "";
     private var _record as Library.Record = {};
+    private var _chapters as Array<Dictionary> = [];
     private var _chapterIds as Array<String> = [];
     private var _filesToFetch as Number = 0;
     private var _filesFetched as Number = 0;
@@ -96,7 +97,7 @@ class SyncDelegate extends Communications.SyncDelegate {
         _bookId = _queue[0];
         _queue = _queue.slice(1, null);
         _record = Library.get(_bookId) as Library.Record;
-        _chapterIds = [];
+        _chapters = [];
         fetchChapters(0);
     }
 
@@ -117,12 +118,14 @@ class SyncDelegate extends Communications.SyncDelegate {
             return;
         }
 
-        _chapterIds.addAll(page[:items] as Array<String>);
+        _chapters.addAll(page[:items] as Array<Dictionary>);
         var next = page[:next];
 
         if (next != null) {
             fetchChapters(next);
         } else {
+            _chapterIds = Library.order(_chapters);
+            _chapters = [];
             fetchNextFile();
         }
     }

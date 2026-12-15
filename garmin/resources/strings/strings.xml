@@ -17,6 +17,10 @@
     <string id="Preparing">Preparing</string>
     <string id="Failed">Failed</string>
     <string id="Expired">Expired</string>
+    <string id="Play">Play</string>
+    <string id="Remove">Remove</string>
+    <string id="RemoveConfirm">Remove this book\nfrom the watch?</string>
+    <string id="Removed">Book removed</string>
     <string id="ErrorOffline">Can't reach Chaptify.\nCheck your phone\nor Wi-Fi.</string>
     <string id="ErrorBusy">Too many tries.\nTry again later.</string>
     <string id="ErrorServer">Something went\nwrong. Try again.</string>

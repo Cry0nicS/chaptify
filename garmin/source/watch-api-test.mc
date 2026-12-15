@@ -85,7 +85,7 @@ function parseLibraryPageRejectsFailuresAndMalformedBooks(logger as Logger) as B
 }
 
 (:test)
-function parseChaptersPageReadsTheChapterIdsInOrder(logger as Logger) as Boolean {
+function parseChaptersPageReadsEachFilesIdAndPosition(logger as Logger) as Boolean {
     var page =
         WatchApi.parseChaptersPage(200, {
             "c" => [
@@ -95,12 +95,18 @@ function parseChaptersPageReadsTheChapterIdsInOrder(logger as Logger) as Boolean
             "next" => null
         }) as WatchApi.Page;
 
-    var ids = page[:items] as Array<String>;
-    Test.assertEqual(2, ids.size());
-    Test.assertEqual("ch_a", ids[0]);
-    Test.assertEqual("ch_b", ids[1]);
+    var chapters = page[:items] as Array<Dictionary>;
+    Test.assertEqual(2, chapters.size());
+    Test.assertEqual("ch_b", chapters[1]["id"] as String);
+    Test.assertEqual(1, chapters[1]["i"] as Number);
+    Test.assertEqual(0, chapters[1]["p"] as Number);
     Test.assert(page[:next] == null);
     Test.assert(WatchApi.parseChaptersPage(200, {"c" => [{"i" => 0}], "next" => null}) == null);
+    // Without its part index a file can't be put in order.
+    Test.assert(
+        WatchApi.parseChaptersPage(200, {"c" => [{"id" => "ch_a", "i" => 0}], "next" => null}) ==
+            null
+    );
     Test.assert(WatchApi.parseChaptersPage(404, {"statusCode" => 404}) == null);
     return true;
 }
