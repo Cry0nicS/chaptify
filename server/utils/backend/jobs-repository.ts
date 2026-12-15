@@ -839,7 +839,8 @@ export const createJobRepository = (database: Database.Database) => {
          * Makes an expired job non-downloadable after file cleanup.
          *
          * Clearing both token hashes invalidates emailed links and browser-session downloads while
-         * preserving the public job record for status display.
+         * preserving the public job record for status display. Returns true only when this call
+         * moved the job to `expired`, so a repeat or racing call can skip follow-up work.
          */
         markExpired(internalId: string, now: string): boolean {
             const result = database
@@ -852,7 +853,7 @@ export const createJobRepository = (database: Database.Database) => {
                         email = NULL,
                         output_path = NULL,
                         completed_at = COALESCE(completed_at, ?)
-                    WHERE internal_id = ?
+                    WHERE internal_id = ? AND status <> 'expired'
                 `
                 )
                 .run(now, internalId);
