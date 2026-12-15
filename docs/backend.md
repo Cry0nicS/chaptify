@@ -71,7 +71,8 @@ The storage root must be writable by both API and worker. It is never served sta
   characters without look-alikes (no 0/O, 1/I/L), single use, valid for 10 minutes, stored hashed.
   Rate limited per device (`NUXT_WATCH_LINK_CODE_RATE_LIMIT` per hour).
 - `POST /api/watch/devices/revoke` (bearer) revokes the device; its token and unclaimed codes stop
-  working, and its unacknowledged queued or ready books are purged.
+  working, and its unacknowledged queued or ready books are purged. A book still processing is
+  purged by the worker when processing ends, with no completion email.
 - `GET /api/watch/library?page=` (bearer) returns `{b: [{id, t, a, s, n}], next}`: the books linked
   to this watch (public job id, title, author or null, status, file count). `s` is `delivered`
   once the watch has acknowledged every file (whatever the job status), otherwise `preparing`
@@ -88,7 +89,8 @@ The storage root must be writable by both API and worker. It is never served sta
   like `POST /api/jobs/:jobId/delete` (files removed, reservation released, job `expired`) and stays
   listed as `delivered`, so the watch keeps its copy. Idempotent; another watch's book is a `404`.
 - `POST /api/watch/books/:bookId/remove` (bearer) drops the book from the library and purges its
-  files if still held (a book still processing keeps them until its retention window ends).
+  files if still held (a book still processing is purged by the worker when processing ends, with
+  no completion email).
   Idempotent; another watch's book is a `404`.
 
 Watch list pages are cut by size, not item count: each stays under 4 KB (titles and authors are
@@ -174,7 +176,7 @@ WHERE j.email IS NULL AND h.email IS NOT NULL;
 What survives indefinitely is the non-identifying remainder: book name, timestamps, file size,
 formats, status, and probed metadata. This reverses the table's original design, which retained the
 address forever. Replacing the address with an irreversible per-uploader hash was considered and
-rejected: a keyed hash whose secret the operator still holds is *pseudonymous*, not anonymous, so it
+rejected: a keyed hash whose secret the operator still holds is _pseudonymous_, not anonymous, so it
 would have preserved the liability the change exists to remove. The accepted cost is that
 unique-uploader and repeat-uploader counts are not answerable after delivery.
 

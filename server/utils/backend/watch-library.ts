@@ -162,9 +162,9 @@ export const createWatchLibrary = (
     const jobs = createJobRepository(database);
 
     /**
-     * Purges a book whose files are still held, through the same path as the user's delete.
-     * shortcut: a book mid-processing is left alone (the worker would recreate its files); it is
-     * purged by the retention window instead. Purge it on completion if removals pile up.
+     * Purges a book whose files are still held, through the same path as the user's delete. A book
+     * mid-processing is left alone (the worker would recreate its files); the worker purges it once
+     * processing ends.
      */
     const purgeHeldBook = async (internalId: string, now: Date) => {
         const job = jobs.findByInternalId(internalId);

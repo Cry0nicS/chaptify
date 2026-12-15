@@ -978,6 +978,22 @@ export const createJobRepository = (database: Database.Database) => {
                 .get(from, to) as {ticks: number; finishedSplitJobs: number};
         },
 
+        /** True when a watch-bound job's book was removed from the watch or its watch forgotten. */
+        isWatchBookDropped(internalId: string): boolean {
+            return (
+                database
+                    .prepare(
+                        `
+                    SELECT 1 FROM jobs j
+                    JOIN watch_devices d ON d.id = j.watch_device_id
+                    WHERE j.internal_id = ?
+                        AND (j.watch_removed_at IS NOT NULL OR d.revoked_at IS NOT NULL)
+                `
+                    )
+                    .get(internalId) !== undefined
+            );
+        },
+
         /** Replaces a job's watch file rows, so a reprocessed job never lists a file twice. */
         recordWatchChapters: database.transaction(
             (internalId: string, deviceId: number, chapters: WatchChapterInput[]) => {

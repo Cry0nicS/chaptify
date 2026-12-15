@@ -49,7 +49,7 @@ const claimWatchJob = async (storageRoot: string, sourcePath: string) => {
         watchDeviceId: device.id
     });
 
-    return {jobs, claimed: jobs.claimQueuedJob(new Date().toISOString())!};
+    return {jobs, library, device, claimed: jobs.claimQueuedJob(new Date().toISOString())!};
 };
 
 const stageSource = async (storageRoot: string) => {
@@ -124,6 +124,27 @@ describe("watch-bound processing", () => {
 
         expect(jobs.findByInternalId(INTERNAL_ID)?.status).toBe("ready");
         expect(jobs.listWatchChapters(INTERNAL_ID)).toHaveLength(4);
+    });
+
+    it.each([
+        ["removed from the watch", "remove"],
+        ["on a watch that was forgotten", "revoke"]
+    ] as const)("purges a book %s while processing, without emailing", async (_label, action) => {
+        const storageRoot = await makeStorageRoot();
+        const sourcePath = await stageSource(storageRoot);
+        const {jobs, library, device, claimed} = await claimWatchJob(storageRoot, sourcePath);
+
+        await processJob(makeConfig(storageRoot), jobs, claimed, {
+            beforeMarkReady: async () => {
+                await (action === "remove"
+                    ? library.removeBook(device, claimed.publicJobId)
+                    : library.revokeDevice(device));
+            }
+        });
+
+        expect(jobs.findByInternalId(INTERNAL_ID)?.status).toBe("expired");
+        expect(await getMailgunCreateMock()).not.toHaveBeenCalled();
+        await expect(access(join(storageRoot, "jobs", INTERNAL_ID))).rejects.toThrow();
     });
 
     it("keeps a ready watch book past the 12-hour window and expires it after the watch window", async () => {

@@ -146,10 +146,10 @@ const processors = [
                             The chapter files for a watch are deleted as soon as the watch confirms
                             it has all of them, and in any case 7 days after the book is ready,
                             synced or not. Removing the book or choosing "Forget this watch" on the
-                            watch deletes them straight away, unless the book is still being
-                            prepared; then the 7-day limit applies. The copy on your watch stays
-                            until you remove it there. To keep the watch's library in step, we keep
-                            the book's title and its chapter titles and lengths, but no audio.
+                            watch deletes them straight away, or as soon as preparing them finishes
+                            if the book is still being prepared. The copy on your watch stays until
+                            you remove it there. To keep the watch's library in step, we keep the
+                            book's title and its chapter titles and lengths, but no audio.
                         </p>
                         <p>
                             <span class="text-highlighted font-semibold">Your watch.</span>
