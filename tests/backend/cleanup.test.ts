@@ -3,7 +3,7 @@ import {access, mkdir, stat, writeFile} from "node:fs/promises";
 import {join} from "node:path";
 import {describe, expect, it, vi} from "vitest";
 import {createChapterZip} from "../../server/utils/backend/archive";
-import {runCleanup} from "../../server/utils/backend/cleanup";
+import {purgeJob, runCleanup} from "../../server/utils/backend/cleanup";
 
 import {ensurePathInside, safeRemoveInside} from "../../server/utils/backend/paths";
 
@@ -83,6 +83,46 @@ describe("cleanup and archive safety", () => {
         await runCleanup({...makeConfig(storageRoot), orphanJobDirectoryMinAgeMinutes: 0}, jobs);
 
         await expect(access(reservedDirectory)).resolves.toBeUndefined();
+    });
+
+    it("purges a ready job once and treats a repeat purge as a no-op", async () => {
+        const {storageRoot, jobs} = await createRepository();
+        createQueuedJob(jobs, storageRoot);
+        jobs.createStorageReservationIfCapacity(
+            {
+                ownerId: "internal-job-id",
+                reservedBytes: 80,
+                createdAt: new Date().toISOString(),
+                expiresAt: new Date(Date.now() + 60_000).toISOString()
+            },
+            100
+        );
+        jobs.claimQueuedJob(new Date().toISOString());
+        const outputPath = join(storageRoot, "jobs", "internal-job-id", "output", "book.zip");
+        await mkdir(join(storageRoot, "jobs", "internal-job-id", "output"), {recursive: true});
+        await writeFile(outputPath, "zip");
+        jobs.markReady(
+            "internal-job-id",
+            outputPath,
+            null,
+            new Date().toISOString(),
+            new Date(Date.now() + 3_600_000).toISOString()
+        );
+        const job = jobs.findByInternalId("internal-job-id");
+        if (!job) {
+            throw new Error("Expected ready job");
+        }
+
+        await expect(purgeJob(storageRoot, jobs, job, new Date().toISOString())).resolves.toBe(
+            true
+        );
+        await expect(purgeJob(storageRoot, jobs, job, new Date().toISOString())).resolves.toBe(
+            false
+        );
+
+        expect(jobs.findByInternalId("internal-job-id")?.status).toBe("expired");
+        expect(jobs.hasActiveStorageReservation("internal-job-id")).toBe(false);
+        await expect(access(join(storageRoot, "jobs", "internal-job-id"))).rejects.toThrow();
     });
 
     it("cleanup daemon exits promptly from an idle long interval after SIGTERM", async () => {
