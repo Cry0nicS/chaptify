@@ -7,6 +7,16 @@
     <string id="CodeHint">Enter this code\nwhen you upload</string>
     <string id="Expires">Expires $1$</string>
     <string id="Forgotten">Watch forgotten</string>
+    <string id="Books">Books</string>
+    <string id="NoBooks">No books yet.\nAdd one, then sync.</string>
+    <string id="SyncNow">Sync now</string>
+    <string id="Syncing">Syncing books</string>
+    <string id="OnWatch">On watch</string>
+    <string id="ReadyToSync">Ready to sync</string>
+    <string id="FilesHeld">$1$ of $2$ files</string>
+    <string id="Preparing">Preparing</string>
+    <string id="Failed">Failed</string>
+    <string id="Expired">Expired</string>
     <string id="ErrorOffline">Can't reach Chaptify.\nCheck your phone\nor Wi-Fi.</string>
     <string id="ErrorBusy">Too many tries.\nTry again later.</string>
     <string id="ErrorServer">Something went\nwrong. Try again.</string>

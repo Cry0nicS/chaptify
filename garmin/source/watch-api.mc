@@ -1,14 +1,19 @@
 import Toybox.Communications;
 import Toybox.Lang;
+import Toybox.Media;
 import Toybox.System;
 import Toybox.Time;
 import Toybox.Time.Gregorian;
 
 // The server's /api/watch endpoints, and the parsing of their responses.
 module WatchApi {
+    // The bearer token in Application.Storage.
+    const TOKEN_KEY = "token";
+
     typedef Body as Dictionary or String or Null;
     typedef Callback as Method(responseCode as Number, data as Body) as Void;
     typedef LinkCode as {:code as String, :expiresAt as Moment};
+    typedef Page as {:items as Array, :next as Number?};
 
     function register(callback as Callback) as Void {
         post("/api/watch/devices", null, callback);
@@ -23,6 +28,62 @@ module WatchApi {
     }
 
     function post(path as String, token as String?, callback as Callback) as Void {
+        send(path, {}, Communications.HTTP_REQUEST_METHOD_POST, token, callback);
+    }
+
+    // One page of a paginated GET route; `page` is the previous page's `next`, 0 for the first.
+    function getPage(
+        path as String,
+        page as Number,
+        token as String,
+        callback as Callback
+    ) as Void {
+        send(path, {"page" => page}, Communications.HTTP_REQUEST_METHOD_GET, token, callback);
+    }
+
+    function acknowledge(
+        token as String,
+        bookId as String,
+        chapterIds as Array<String>,
+        callback as Callback
+    ) as Void {
+        send(
+            "/api/watch/books/" + bookId + "/synced",
+            {"chapterIds" => chapterIds},
+            Communications.HTTP_REQUEST_METHOD_POST,
+            token,
+            callback
+        );
+    }
+
+    // Downloads one chapter file into the media cache; the callback gets a Media.ContentRef.
+    function downloadAudio(
+        token as String,
+        chapterId as String,
+        callback as Method(responseCode as Number, data as Communications.ContentType?) as Void,
+        progress as Method(bytes as Number, size as Number?) as Void
+    ) as Void {
+        Communications.makeWebRequest(
+            Config.BASE_URL + "/api/watch/chapters/" + chapterId + "/audio",
+            null,
+            {
+                :method => Communications.HTTP_REQUEST_METHOD_GET,
+                :headers => {"Authorization" => "Bearer " + token},
+                :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_AUDIO,
+                :mediaEncoding => Media.ENCODING_MP3,
+                :fileDownloadProgressCallback => progress
+            },
+            callback
+        );
+    }
+
+    function send(
+        path as String,
+        params as Dictionary<Object, Object>,
+        method as Communications.HttpRequestMethod,
+        token as String?,
+        callback as Callback
+    ) as Void {
         var headers = {"Content-Type" => Communications.REQUEST_CONTENT_TYPE_JSON};
 
         if (token != null) {
@@ -31,9 +92,9 @@ module WatchApi {
 
         Communications.makeWebRequest(
             Config.BASE_URL + path,
-            {},
+            params,
             {
-                :method => Communications.HTTP_REQUEST_METHOD_POST,
+                :method => method,
                 :headers => headers,
                 :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON
             },
@@ -68,6 +129,76 @@ module WatchApi {
         var moment = parseUtc(expiresAt);
 
         return moment == null ? null : {:code => code, :expiresAt => moment};
+    }
+
+    // A GET /api/watch/library page: the books as the server sent them ({id, t, a, s, n}), or null
+    // when any book is malformed, so a bad page can never read as a removed book.
+    function parseLibraryPage(responseCode as Number, data as Body) as Page? {
+        var page = parsePage(responseCode, data, "b");
+
+        if (page == null) {
+            return null;
+        }
+
+        var books = page[:items] as Array;
+
+        for (var i = 0; i < books.size(); i++) {
+            var book = books[i];
+
+            if (
+                !(book instanceof Dictionary) ||
+                !(book["id"] instanceof String) ||
+                !(book["t"] instanceof String) ||
+                !(book["s"] instanceof String) ||
+                !(book["n"] instanceof Number)
+            ) {
+                return null;
+            }
+        }
+
+        return page;
+    }
+
+    // A GET /api/watch/books/:bookId/chapters page reduced to its chapter ids, in playback order,
+    // or null. The rest of each chapter is in the downloaded file's tags.
+    function parseChaptersPage(responseCode as Number, data as Body) as Page? {
+        var page = parsePage(responseCode, data, "c");
+
+        if (page == null) {
+            return null;
+        }
+
+        var chapters = page[:items] as Array;
+        var ids = new Array<String>[chapters.size()];
+
+        for (var i = 0; i < chapters.size(); i++) {
+            var chapter = chapters[i];
+            var id = chapter instanceof Dictionary ? chapter["id"] : null;
+
+            if (!(id instanceof String)) {
+                return null;
+            }
+
+            ids[i] = id;
+        }
+
+        return {:items => ids, :next => page[:next]};
+    }
+
+    // The items under `key` and the `next` offset of a paginated 200 response, or null.
+    function parsePage(responseCode as Number, data as Body, key as String) as Page? {
+        if (responseCode != 200 || !(data instanceof Dictionary)) {
+            return null;
+        }
+
+        var items = data[key];
+        var next = data["next"];
+
+        if (!(items instanceof Array) || !(next == null || next instanceof Number)) {
+            return null;
+        }
+
+        return {:items => items, :next => next};
     }
 
     // Reads the server's ISO 8601 UTC timestamps ("2026-12-15T10:20:30.000Z") to the second.

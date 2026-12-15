@@ -4,25 +4,50 @@ A Connect IQ `audio-content-provider-app` written in Monkey C. It has its own to
 part of `npm run build`. The spec is issue #29 ("Watch app"); background research is in
 `docs/research/garmin-connect-iq-audio.md`.
 
-What it does today (#36): the playback configuration menu offers **Add a book**, which registers the
-watch with `POST /api/watch/devices` the first time and then shows a link code from
-`POST /api/watch/link-codes`, and **Forget this watch**, which calls `POST /api/watch/devices/revoke`
-and clears app storage. Sync (#37) and playback (#38) come next.
+What it does today: the playback configuration menu offers
+
+- **Books**: every book in the watch's library with its status (on watch, files downloaded so far,
+  preparing, failed, expired). Playing and removing a book come with playback (#38).
+- **Add a book**: registers the watch with `POST /api/watch/devices` the first time, then shows a
+  link code from `POST /api/watch/link-codes`.
+- **Sync now**: starts a Wi-Fi sync (below).
+- **Forget this watch**: calls `POST /api/watch/devices/revoke`, then clears app storage and the
+  downloaded books.
+
+A sync run (`source/sync-delegate.mc`, a `Communications.SyncDelegate`):
+
+1. Reads every page of `GET /api/watch/library`. If any page fails, the run ends and nothing on the
+   watch changes.
+2. Mirrors the library: books no longer listed lose their record, and any cached file no record
+   holds is deleted.
+3. For each `ready` book, fetches its chapter ids and downloads the missing files one at a time, in
+   playback order, recording each file as it lands. An interrupted sync resumes after the last
+   recorded file.
+4. Acknowledges each book once every file is held (`POST /api/watch/books/:bookId/synced`), which
+   lets the server purge it. A failed acknowledgement is retried by the next sync.
+
+Books listed as `preparing`, `failed` or `expired` are skipped. A sync only runs when **Sync now**
+asked for one, so system-started syncs don't repeat with nothing to do.
 
 ## Layout
 
 | File                          | Holds                                                                          |
 | ----------------------------- | ------------------------------------------------------------------------------ |
 | `source/chaptify-app.mc`      | The app class and its entry points.                                            |
-| `source/main-menu.mc`         | The playback configuration menu. Books and Sync now get added here.            |
-| `source/pairing.mc`           | Register, fetch a link code, forget. Owns the stored bearer token.             |
+| `source/main-menu.mc`         | The playback configuration menu and the Books list.                            |
+| `source/sync-delegate.mc`     | The Wi-Fi sync run.                                                            |
+| `source/library.mc`           | The books on the watch: per-book records, mirroring and what a sync does next. |
+| `source/library-test.mc`      | `(:test)` unit tests for the decisions in `library.mc`.                        |
+| `source/pairing.mc`           | Register, fetch a link code, forget.                                           |
 | `source/status-view.mc`       | The screen that shows progress, the code and its expiry, or an error.          |
-| `source/watch-api.mc`         | The `/api/watch` requests, response parsing and error messages.                |
+| `source/watch-api.mc`         | The `/api/watch` requests, response and page parsing, and error messages.      |
 | `source/watch-api-test.mc`    | `(:test)` unit tests for the parsing in `watch-api.mc`.                        |
 | `source/content-delegate.mc`  | An empty content iterator, required so playback mode doesn't crash. #38 fills it. |
 | `source/config.mc`            | The server base URL, picked at build time.                                     |
 
-The watch stores one value, the bearer token, in `Application.Storage`. Nothing grows with use.
+`Application.Storage` holds the bearer token, the listed book ids, and one record per book: title,
+author, server status, file count and the ids of the files downloaded so far. It grows with the
+number of books, not with use.
 
 ## Setup
 
