@@ -65,6 +65,8 @@ const runtimeConfigSchema = z.object({
     // Per hour: watch registrations per IP, and link codes per registered watch.
     watchRegistrationRateLimit: numericEnvSchema(10, 1),
     watchLinkCodeRateLimit: numericEnvSchema(10, 1),
+    // Per hour, per watch: audio files fetched. A full sync of two max-size books, with retries.
+    watchAudioRateLimit: numericEnvSchema(1_000, 1),
     // Watch-bound books one device may hold before it acknowledges them (queued, processing, ready).
     watchMaxPendingBooks: numericEnvSchema(2, 1),
     // Watch-bound books: hours an unsynced book is kept, and the longest single file sent to a watch

@@ -1,4 +1,8 @@
+import type {BackendConfig} from "../../server/utils/backend/config";
 import type {CreateJobInput, JobRepository} from "../../server/utils/backend/database";
+import {Buffer} from "node:buffer";
+import {mkdir, readFile, writeFile} from "node:fs/promises";
+import {dirname, join} from "node:path";
 import {describe, expect, it} from "vitest";
 import {toPublicJobStatus} from "../../server/utils/backend/database";
 import {createWatchLibrary} from "../../server/utils/backend/watch-library";
@@ -203,5 +207,259 @@ describe("watch library: linking an upload", () => {
         expect(() =>
             library.claimLinkCodeForUpload(expired, new Date("2026-12-15T10:11:00.000Z"))
         ).toThrow(expect.objectContaining({code: "WATCH_CODE_INVALID"}));
+    });
+});
+
+describe("watch library: reading", () => {
+    const now = new Date("2026-12-15T10:00:00.000Z");
+    const later = new Date("2026-12-16T10:00:00.000Z").toISOString();
+
+    const setUp = async (overrides: Partial<BackendConfig> = {}) => {
+        const {storageRoot, database, jobs} = await createRepository();
+        const library = createWatchLibrary(database, {...makeConfig(storageRoot), ...overrides});
+        const register = () => library.authenticateDevice(library.registerDevice(now).token, now)!;
+
+        return {storageRoot, jobs, library, device: register(), other: register()};
+    };
+
+    let bookCount = 0;
+    /** A watch-bound book in the given state; ready books get their file rows. */
+    const addBook = (
+        jobs: JobRepository,
+        deviceId: number,
+        status: "queued" | "processing" | "ready" | "failed" | "expired",
+        {title = "Book", files = 0, fileTitle = "Chapter"} = {}
+    ) => {
+        bookCount += 1;
+        const internalId = `book-${bookCount}`;
+        jobs.createJob({
+            publicJobId: `book-public-${bookCount}-padding`,
+            internalId,
+            kind: "split",
+            displayFilename: `${title}.m4b`,
+            sourceFormat: "m4b",
+            outputFormat: "m4b",
+            fileSize: 100,
+            email: "reader@example.test",
+            sourcePath: "/storage/jobs/source.m4b",
+            createdAt: new Date(now.getTime() + bookCount).toISOString(),
+            browserJobAccessTokenHash: "browser-token-hash",
+            splitWithoutChapters: false,
+            watchDeviceId: deviceId
+        });
+        if (status !== "queued") {
+            jobs.claimQueuedJob(now.toISOString());
+        }
+        jobs.recordWatchChapters(
+            internalId,
+            deviceId,
+            Array.from({length: files}, (_, index) => ({
+                chapterIndex: index,
+                partIndex: 0,
+                title: fileTitle,
+                durationSeconds: 3599.5,
+                sizeBytes: 57_600_000,
+                relativePath: `jobs/${internalId}/output/${index}.mp3`
+            }))
+        );
+        if (status === "ready" || status === "expired") {
+            jobs.markReady(internalId, "/storage/output", null, now.toISOString(), later);
+        }
+        if (status === "failed") {
+            jobs.markFailed(internalId, "PROCESSING_FAILED", "x", now.toISOString());
+        }
+        if (status === "expired") {
+            jobs.markExpired(internalId, now.toISOString());
+        }
+
+        return `book-public-${bookCount}-padding`;
+    };
+
+    it("lists the device's books with their derived status and file count", async () => {
+        const {jobs, library, device, other} = await setUp();
+        const processing = addBook(jobs, device.id, "processing", {title: "Processing"});
+        const ready = addBook(jobs, device.id, "ready", {title: "Ready", files: 3});
+        const failed = addBook(jobs, device.id, "failed", {title: "Failed"});
+        const expired = addBook(jobs, device.id, "expired", {title: "Expired", files: 2});
+        addBook(jobs, other.id, "ready", {title: "Not mine", files: 1});
+        // Last: the fixture claims the oldest queued job to move the others along.
+        const queued = addBook(jobs, device.id, "queued", {title: "Queued"});
+        jobs.recordHistoryInspection(ready, {
+            durationSeconds: 10,
+            chapterCount: 3,
+            author: "An Author",
+            embeddedTitle: "Embedded Title",
+            segmented: false
+        });
+
+        expect(library.listLibrary(device, 0)).toEqual({
+            b: [
+                {id: processing, t: "Processing", a: null, s: "preparing", n: 0},
+                {id: ready, t: "Embedded Title", a: "An Author", s: "ready", n: 3},
+                {id: failed, t: "Failed", a: null, s: "failed", n: 0},
+                {id: expired, t: "Expired", a: null, s: "expired", n: 2},
+                {id: queued, t: "Queued", a: null, s: "preparing", n: 0}
+            ],
+            next: null
+        });
+    });
+
+    it("lists a book's files in playback order, with indexes as stored", async () => {
+        const {jobs, library, device} = await setUp();
+        const book = addBook(jobs, device.id, "ready", {files: 2, fileTitle: "Intro"});
+        const [first, second] = jobs.listWatchChapters(jobs.findByPublicId(book)!.internalId);
+
+        expect(library.listChapters(device, book, 0)).toEqual({
+            c: [
+                {id: first!.chapterId, i: 0, p: 0, t: "Intro", d: 3599.5, b: 57_600_000},
+                {id: second!.chapterId, i: 1, p: 0, t: "Intro", d: 3599.5, b: 57_600_000}
+            ],
+            next: null
+        });
+    });
+
+    it("answers another device's book or an unknown id as not found", async () => {
+        const {jobs, library, device, other} = await setUp();
+        const book = addBook(jobs, device.id, "ready", {files: 1});
+
+        expect(library.listChapters(other, book, 0)).toBeNull();
+        expect(library.listChapters(device, "no-such-book", 0)).toBeNull();
+    });
+
+    it("keeps every page under 4 KB with 255-character titles, and paging reaches every item", async () => {
+        const {jobs, library, device} = await setUp();
+        // Four-byte characters: the worst case for a title's serialized size.
+        const longText = "📚".repeat(255);
+        const books: string[] = [];
+        for (let count = 0; count < 12; count += 1) {
+            const book = addBook(jobs, device.id, "failed", {title: longText});
+            jobs.recordHistoryInspection(book, {
+                durationSeconds: 10,
+                chapterCount: 1,
+                author: longText,
+                embeddedTitle: null,
+                segmented: false
+            });
+            books.push(book);
+        }
+        const big = addBook(jobs, device.id, "ready", {files: 60, fileTitle: longText});
+        books.push(big);
+
+        const readAll = <T>(read: (page: number) => {items: T[]; next: number | null}) => {
+            const items: T[] = [];
+            let page: number | null = 0;
+            while (page !== null) {
+                const result = read(page);
+                expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(4096);
+                expect(result.items.length).toBeGreaterThan(0);
+                items.push(...result.items);
+                page = result.next;
+            }
+
+            return items;
+        };
+
+        const listed = readAll((page) => {
+            const {b, next} = library.listLibrary(device, page);
+
+            return {items: b, next};
+        });
+        expect(listed.map((book) => book.id)).toEqual(books);
+        expect(listed[0]).toMatchObject({t: longText, a: longText});
+
+        const chapters = readAll((page) => {
+            const {c, next} = library.listChapters(device, big, page)!;
+
+            return {items: c, next};
+        });
+        expect(chapters.map((chapter) => chapter.i)).toEqual(
+            Array.from({length: 60}, (_, index) => index)
+        );
+        expect(chapters[0]!.t).toBe(longText);
+    });
+
+    /** Writes a distinct small file for each of a book's rows, as the worker would. */
+    const writeFiles = async (storageRoot: string, jobs: JobRepository, book: string) => {
+        const rows = jobs.listWatchChapters(jobs.findByPublicId(book)!.internalId);
+        for (const row of rows) {
+            const path = join(storageRoot, row.relativePath);
+            await mkdir(dirname(path), {recursive: true});
+            await writeFile(path, `audio of ${row.chapterId}`);
+        }
+
+        return rows;
+    };
+
+    it("opens a ready book's file for its device, as often as asked", async () => {
+        const {storageRoot, jobs, library, device} = await setUp();
+        const book = addBook(jobs, device.id, "ready", {files: 1});
+        const [row] = await writeFiles(storageRoot, jobs, book);
+
+        for (let fetch = 0; fetch < 3; fetch += 1) {
+            const audio = await library.openChapterAudio(device, row!.chapterId, now);
+
+            expect(audio).toEqual({
+                path: join(storageRoot, row!.relativePath),
+                size: Buffer.byteLength(`audio of ${row!.chapterId}`)
+            });
+            expect(await readFile((audio as {path: string}).path, "utf8")).toBe(
+                `audio of ${row!.chapterId}`
+            );
+        }
+    });
+
+    it("answers another device's, an unknown, or a no-longer-held file as not found", async () => {
+        const {storageRoot, jobs, library, device, other} = await setUp();
+        const [mine] = await writeFiles(
+            storageRoot,
+            jobs,
+            addBook(jobs, device.id, "ready", {files: 1})
+        );
+        const [gone] = await writeFiles(
+            storageRoot,
+            jobs,
+            addBook(jobs, device.id, "expired", {files: 1})
+        );
+
+        expect(await library.openChapterAudio(other, mine!.chapterId, now)).toBeNull();
+        expect(await library.openChapterAudio(device, "no-such-chapter", now)).toBeNull();
+        expect(await library.openChapterAudio(device, gone!.chapterId, now)).toBeNull();
+    });
+
+    it("lets one device download a whole 60-chapter book without hitting a rate limit", async () => {
+        const {storageRoot, jobs, library, device} = await setUp();
+        const rows = await writeFiles(
+            storageRoot,
+            jobs,
+            addBook(jobs, device.id, "ready", {files: 60})
+        );
+
+        for (const row of rows) {
+            expect(await library.openChapterAudio(device, row.chapterId, now)).toMatchObject({
+                size: expect.any(Number)
+            });
+        }
+    });
+
+    it("limits audio per device, not across devices", async () => {
+        const {storageRoot, jobs, library, device, other} = await setUp({watchAudioRateLimit: 2});
+        const [mine] = await writeFiles(
+            storageRoot,
+            jobs,
+            addBook(jobs, device.id, "ready", {files: 1})
+        );
+        const [theirs] = await writeFiles(
+            storageRoot,
+            jobs,
+            addBook(jobs, other.id, "ready", {files: 1})
+        );
+
+        await library.openChapterAudio(device, mine!.chapterId, now);
+        await library.openChapterAudio(device, mine!.chapterId, now);
+
+        expect(await library.openChapterAudio(device, mine!.chapterId, now)).toBe("rate-limited");
+        expect(await library.openChapterAudio(other, theirs!.chapterId, now)).toMatchObject({
+            size: expect.any(Number)
+        });
     });
 });

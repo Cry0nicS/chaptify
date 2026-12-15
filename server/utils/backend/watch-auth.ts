@@ -1,6 +1,7 @@
 import type {H3Event} from "h3";
 import type {WatchDevice, WatchLibrary} from "./watch-library";
-import {createError, getHeader} from "h3";
+import {createError, getHeader, getQuery} from "h3";
+import {z} from "zod";
 
 /**
  * Resolves the `Authorization: Bearer <token>` header to a watch device, or throws a bare 401. The
@@ -15,4 +16,17 @@ export const requireWatchDevice = (event: H3Event, watch: WatchLibrary): WatchDe
     }
 
     return device;
+};
+
+const pageQuerySchema = z.object({page: z.coerce.number().int().min(0).max(1_000_000).default(0)});
+
+/** The `?page=` offset of a paginated watch route (the `next` of the previous page), or a 400. */
+export const readWatchPage = (event: H3Event): number => {
+    const parsed = pageQuerySchema.safeParse(getQuery(event));
+
+    if (!parsed.success) {
+        throw createError({statusCode: 400, statusMessage: "Invalid page"});
+    }
+
+    return parsed.data.page;
 };
