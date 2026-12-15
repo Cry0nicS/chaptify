@@ -10,6 +10,7 @@ const props = defineProps<{
     email: string;
     outputFormat: OutputFormat;
     splitWithoutChapters: boolean;
+    watchCode: string;
     disabled?: boolean;
     isUploading?: boolean;
     uploadProgressLabel?: string;
@@ -20,6 +21,7 @@ const emit = defineEmits<{
     "update:email": [value: string];
     "update:outputFormat": [value: OutputFormat];
     "update:splitWithoutChapters": [value: boolean];
+    "update:watchCode": [value: string];
     "fileSelected": [file: File];
     "fileRemoved": [];
     "submit": [];
@@ -105,6 +107,32 @@ const canSubmit = computed(
                     aria-describedby="split-help"
                     @update:model-value="emit('update:splitWithoutChapters', Boolean($event))" />
             </div>
+        </div>
+
+        <div class="space-y-2">
+            <label
+                class="micro-label block"
+                for="watch-code">
+                Send to my Garmin (optional)
+            </label>
+            <UInput
+                id="watch-code"
+                :model-value="watchCode"
+                autocomplete="off"
+                autocapitalize="characters"
+                spellcheck="false"
+                maxlength="6"
+                placeholder="ABC234"
+                :disabled="disabled || isUploading"
+                aria-describedby="watch-code-help"
+                class="w-full font-mono uppercase"
+                @update:model-value="emit('update:watchCode', String($event))" />
+            <p
+                id="watch-code-help"
+                class="text-muted text-sm">
+                Open Chaptify on your watch, choose “Add a book” and type the code it shows. Leave
+                blank to get a ZIP as usual.
+            </p>
         </div>
 
         <div class="space-y-2">

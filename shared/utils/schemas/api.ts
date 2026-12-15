@@ -57,7 +57,8 @@ export const jobStatusResponseSchema = z.object({
     completedAt: z.string().datetime().nullable(),
     expiresAt: z.string().datetime().nullable(),
     emailStatus: publicEmailStatusSchema,
-    error: publicProcessingErrorSchema.nullable()
+    error: publicProcessingErrorSchema.nullable(),
+    watchBound: z.boolean()
 });
 
 export const contactTopicSchema = z.enum(CONTACT_TOPICS);

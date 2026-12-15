@@ -121,6 +121,7 @@ const makeJob = (overrides: Partial<JobStatusResponse> = {}): JobStatusResponse 
     expiresAt: null,
     emailStatus: "pending",
     error: null,
+    watchBound: false,
     ...overrides
 });
 
@@ -205,6 +206,25 @@ describe("upload composable", () => {
         expect(progress.value.percent).toBe(100);
         expect(xhr.sentBody?.get("email")).toBe("reader@example.test");
         expect(xhr.sentBody?.get("file")).toBeInstanceOf(File);
+    });
+
+    it("sends a watch code only when the reader entered one", async () => {
+        const sentCode = async (watchCode: string) => {
+            const xhr = new FakeXhr();
+            const {uploadJob} = useJobUpload({createXhr: () => xhr});
+            void uploadJob({
+                file: new File(["audio"], "book.mp3"),
+                email: "reader@example.test",
+                outputFormat: "mp3",
+                watchCode
+            });
+            xhr.emit("abort");
+
+            return xhr.sentBody?.get("watchCode") ?? null;
+        };
+
+        expect(await sentCode(" abc234 ")).toBe("ABC234");
+        expect(await sentCode("  ")).toBeNull();
     });
 
     it("parses backend error bodies without exposing raw payloads", async () => {

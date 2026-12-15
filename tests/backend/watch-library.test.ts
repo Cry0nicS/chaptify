@@ -1,13 +1,15 @@
+import type {CreateJobInput, JobRepository} from "../../server/utils/backend/database";
 import {describe, expect, it} from "vitest";
+import {toPublicJobStatus} from "../../server/utils/backend/database";
 import {createWatchLibrary} from "../../server/utils/backend/watch-library";
-import {createRepository, registerBackendTestHooks} from "./helpers";
+import {createRepository, makeConfig, registerBackendTestHooks} from "./helpers";
 
 registerBackendTestHooks();
 
 const createLibrary = async () => {
-    const {database} = await createRepository();
+    const {storageRoot, database} = await createRepository();
 
-    return {database, library: createWatchLibrary(database)};
+    return {database, library: createWatchLibrary(database, makeConfig(storageRoot))};
 };
 
 describe("watch library: devices", () => {
@@ -99,5 +101,107 @@ describe("watch library: link codes", () => {
 
         expect(stored).not.toContain(token);
         expect(stored).not.toContain(issued.code);
+    });
+});
+
+describe("watch library: linking an upload", () => {
+    const now = new Date("2026-12-15T10:00:00.000Z");
+
+    const setUp = async () => {
+        const {storageRoot, database, jobs} = await createRepository();
+        const library = createWatchLibrary(database, makeConfig(storageRoot));
+        const {token} = library.registerDevice(now);
+        const device = library.authenticateDevice(token, now)!;
+
+        return {jobs, library, device, token};
+    };
+
+    let jobCount = 0;
+    const jobInput = (watchDeviceId: number | null): CreateJobInput => {
+        jobCount += 1;
+
+        return {
+            publicJobId: `public-job-${jobCount}-padding`,
+            internalId: `internal-job-${jobCount}`,
+            kind: "split",
+            displayFilename: "Book.m4b",
+            sourceFormat: "m4b",
+            outputFormat: "m4b",
+            fileSize: 100,
+            email: "reader@example.test",
+            sourcePath: "/storage/jobs/source.m4b",
+            createdAt: now.toISOString(),
+            browserJobAccessTokenHash: "browser-token-hash",
+            splitWithoutChapters: false,
+            watchDeviceId
+        };
+    };
+
+    const createJob = (jobs: JobRepository, watchDeviceId: number | null) => {
+        const input = jobInput(watchDeviceId);
+        jobs.createJobIfCapacity(input, 10);
+
+        return jobs.findByPublicId(input.publicJobId)!;
+    };
+
+    it("links a job created with a claimed code to its watch, without leaking device data", async () => {
+        const {jobs, library, device, token} = await setUp();
+        const {code} = library.issueLinkCode(device, now);
+
+        const job = createJob(jobs, library.claimLinkCodeForUpload(code, now).id);
+        const status = JSON.stringify(toPublicJobStatus(job));
+
+        expect(toPublicJobStatus(job).watchBound).toBe(true);
+        expect(status).not.toContain(device.deviceId);
+        expect(status).not.toContain(token);
+        expect(status).not.toContain(code);
+        expect(status).not.toMatch(/device/i);
+    });
+
+    it("refuses a further book once the watch holds the maximum pending, keeping the code", async () => {
+        const {jobs, library, device} = await setUp();
+        for (let book = 0; book < 2; book += 1) {
+            createJob(
+                jobs,
+                library.claimLinkCodeForUpload(library.issueLinkCode(device, now).code, now).id
+            );
+        }
+        const {code} = library.issueLinkCode(device, now);
+
+        expect(() => library.claimLinkCodeForUpload(code, now)).toThrow(
+            expect.objectContaining({code: "WATCH_LIBRARY_FULL"})
+        );
+
+        // A book that left the pending set (here: failed) frees a slot, and the refused code still works.
+        jobs.markFailed(
+            jobs.findByPublicId(`public-job-${jobCount}-padding`)!.internalId,
+            "PROCESSING_FAILED",
+            "x",
+            now.toISOString()
+        );
+        expect(library.claimLinkCodeForUpload(code, now).id).toBe(device.id);
+    });
+
+    it("leaves a job created without a code unlinked", async () => {
+        const {jobs} = await setUp();
+
+        expect(toPublicJobStatus(createJob(jobs, null)).watchBound).toBe(false);
+    });
+
+    it("rejects an unknown, used or expired code as WATCH_CODE_INVALID", async () => {
+        const {library, device} = await setUp();
+        const used = library.issueLinkCode(device, now).code;
+        library.claimLinkCodeForUpload(used, now);
+        const expired = library.issueLinkCode(device, now).code;
+
+        expect(() => library.claimLinkCodeForUpload("ZZZZZZ", now)).toThrow(
+            expect.objectContaining({code: "WATCH_CODE_INVALID"})
+        );
+        expect(() => library.claimLinkCodeForUpload(used, now)).toThrow(
+            expect.objectContaining({code: "WATCH_CODE_INVALID"})
+        );
+        expect(() =>
+            library.claimLinkCodeForUpload(expired, new Date("2026-12-15T10:11:00.000Z"))
+        ).toThrow(expect.objectContaining({code: "WATCH_CODE_INVALID"}));
     });
 });

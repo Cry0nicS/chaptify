@@ -31,6 +31,7 @@ export const useJobWorkflow = () => {
     const email = ref("");
     const outputFormat = ref<OutputFormat>("mp3");
     const splitWithoutChapters = ref(false);
+    const watchCode = ref("");
     const workflow = ref<WorkflowState>({status: "idle"});
     const pageError = ref<FrontendApiError | null>(null);
     const submittedEmail = ref<string | null>(null);
@@ -189,7 +190,8 @@ export const useJobWorkflow = () => {
             completedAt: null,
             expiresAt: null,
             emailStatus: "pending",
-            error: null
+            error: null,
+            watchBound: Boolean(watchCode.value.trim())
         };
         workflow.value = {
             status: "queued",
@@ -282,7 +284,8 @@ export const useJobWorkflow = () => {
             file: selectedFile.value,
             email: email.value,
             outputFormat: outputFormat.value,
-            splitWithoutChapters: splitWithoutChapters.value
+            splitWithoutChapters: splitWithoutChapters.value,
+            watchCode: watchCode.value
         });
 
         if (result.ok) {
@@ -309,6 +312,7 @@ export const useJobWorkflow = () => {
         email.value = "";
         outputFormat.value = "mp3";
         splitWithoutChapters.value = false;
+        watchCode.value = "";
         submittedEmail.value = null;
         pageError.value = null;
         browserDownloadError.value = null;
@@ -337,6 +341,7 @@ export const useJobWorkflow = () => {
         email,
         outputFormat,
         splitWithoutChapters,
+        watchCode,
         workflow,
         pageError,
         visibleProgress,

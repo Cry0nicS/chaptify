@@ -64,7 +64,9 @@ const runtimeConfigSchema = z.object({
     contactRateLimit: numericEnvSchema(5, 1),
     // Per hour: watch registrations per IP, and link codes per registered watch.
     watchRegistrationRateLimit: numericEnvSchema(10, 1),
-    watchLinkCodeRateLimit: numericEnvSchema(10, 1)
+    watchLinkCodeRateLimit: numericEnvSchema(10, 1),
+    // Watch-bound books one device may hold before it acknowledges them (queued, processing, ready).
+    watchMaxPendingBooks: numericEnvSchema(2, 1)
 });
 
 export type BackendConfig = z.infer<typeof runtimeConfigSchema>;

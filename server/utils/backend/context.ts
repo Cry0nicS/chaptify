@@ -7,7 +7,7 @@ export const createBackendContext = async () => {
     await ensureStorageRoot(config.storageRoot);
     const database = openDatabase(config.storageRoot);
     const jobs = createJobRepository(database);
-    const watch = createWatchLibrary(database);
+    const watch = createWatchLibrary(database, config);
 
     return {
         config,

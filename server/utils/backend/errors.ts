@@ -11,7 +11,9 @@ const PUBLIC_ERROR_MESSAGES: Record<PublicProcessingErrorCode, string> = {
     PROCESSING_FAILED: "The audiobook could not be processed.",
     ZIP_CREATION_FAILED: "The chapter archive could not be created.",
     STORAGE_CAPACITY_EXCEEDED: "There is not enough server storage available right now.",
-    QUEUE_CAPACITY_EXCEEDED: "The processing queue is full. Please try again later."
+    QUEUE_CAPACITY_EXCEEDED: "The processing queue is full. Please try again later.",
+    WATCH_CODE_INVALID: "The watch code is invalid, expired or already used.",
+    WATCH_LIBRARY_FULL: "This watch already has the maximum number of books waiting to sync."
 };
 
 export class PublicJobError extends Error {

@@ -183,7 +183,8 @@ export const useConversionWorkflow = () => {
             completedAt: null,
             expiresAt: null,
             emailStatus: "pending",
-            error: null
+            error: null,
+            watchBound: false
         };
         workflow.value = {
             status: "queued",

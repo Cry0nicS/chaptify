@@ -1,4 +1,6 @@
 import type Database from "better-sqlite3";
+import type {BackendConfig} from "./config";
+import {PublicJobError} from "./errors";
 import {createPublicId, createWatchDeviceToken, createWatchLinkCode, hashWatchSecret} from "./ids";
 
 export const WATCH_LINK_CODE_LIFETIME_MS = 10 * 60 * 1000;
@@ -19,7 +21,10 @@ const rowToDevice = (row: {id: number; public_device_id: string}): WatchDevice =
  * parse the request and map results to HTTP; device identity, link codes and (in later tickets)
  * the per-device book library all live here.
  */
-export const createWatchLibrary = (database: Database.Database) => {
+export const createWatchLibrary = (
+    database: Database.Database,
+    config: Pick<BackendConfig, "watchMaxPendingBooks">
+) => {
     const insertDevice = database.prepare(
         "INSERT INTO watch_devices (public_device_id, token_hash, created_at) VALUES (?, ?, ?)"
     );
@@ -46,6 +51,44 @@ export const createWatchLibrary = (database: Database.Database) => {
     const getDeviceById = database.prepare(
         "SELECT id, public_device_id FROM watch_devices WHERE id = ?"
     );
+    // Books the watch has not acknowledged yet; acknowledging purges a book to 'expired'.
+    const countPendingBooks = database.prepare(`
+        SELECT COUNT(*) AS count FROM jobs
+        WHERE watch_device_id = ? AND status IN ('queued', 'processing', 'ready')
+    `);
+
+    const claimLinkCode = (code: string, now: Date): WatchDevice | null => {
+        const timestamp = now.toISOString();
+        const claimed = claimCode.get(
+            timestamp,
+            hashWatchSecret(code.trim().toUpperCase()),
+            timestamp
+        ) as {device_id: number} | undefined;
+
+        if (!claimed) {
+            return null;
+        }
+
+        return rowToDevice(
+            getDeviceById.get(claimed.device_id) as {id: number; public_device_id: string}
+        );
+    };
+
+    // A thrown error rolls the claim back, so a refused upload does not burn the code.
+    const claimLinkCodeForUpload = database.transaction((code: string, now: Date) => {
+        const device = claimLinkCode(code, now);
+
+        if (!device) {
+            throw new PublicJobError("WATCH_CODE_INVALID");
+        }
+
+        const {count} = countPendingBooks.get(device.id) as {count: number};
+        if (count >= config.watchMaxPendingBooks) {
+            throw new PublicJobError("WATCH_LIBRARY_FULL");
+        }
+
+        return device;
+    });
 
     return {
         /** Returns the raw token exactly once; only its hash is stored. */
@@ -87,20 +130,17 @@ export const createWatchLibrary = (database: Database.Database) => {
          * already used, expired or belongs to a revoked device.
          */
         claimLinkCode(code: string, now = new Date()): WatchDevice | null {
-            const timestamp = now.toISOString();
-            const claimed = claimCode.get(
-                timestamp,
-                hashWatchSecret(code.trim().toUpperCase()),
-                timestamp
-            ) as {device_id: number} | undefined;
+            return claimLinkCode(code, now);
+        },
 
-            if (!claimed) {
-                return null;
-            }
-
-            return rowToDevice(
-                getDeviceById.get(claimed.device_id) as {id: number; public_device_id: string}
-            );
+        /**
+         * Claims the code an upload carries, for linking the new job to its watch. Throws
+         * `WATCH_CODE_INVALID` for an unusable code and `WATCH_LIBRARY_FULL` when the watch already
+         * holds `watchMaxPendingBooks` unacknowledged books; either way the code stays unclaimed.
+         * Call it in the same transaction as the job insert, so a failed insert un-claims it too.
+         */
+        claimLinkCodeForUpload(code: string, now = new Date()): WatchDevice {
+            return claimLinkCodeForUpload(code, now);
         },
 
         /**

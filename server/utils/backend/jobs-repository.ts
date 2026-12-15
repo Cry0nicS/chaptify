@@ -45,6 +45,8 @@ export interface JobRecord {
     downloadTokenHash: string | null;
     browserJobAccessTokenHash: string | null;
     splitWithoutChapters: boolean;
+    /** The linked watch's internal id, or null for an ordinary ZIP job. Never public. */
+    watchDeviceId: number | null;
 }
 
 export interface CreateJobInput {
@@ -60,6 +62,7 @@ export interface CreateJobInput {
     createdAt: string;
     browserJobAccessTokenHash: string;
     splitWithoutChapters: boolean;
+    watchDeviceId?: number | null;
 }
 
 export interface StorageReservationInput {
@@ -118,7 +121,8 @@ const rowToJob = (row: Record<string, unknown>): JobRecord => ({
         row.browser_job_access_token_hash === null
             ? null
             : String(row.browser_job_access_token_hash),
-    splitWithoutChapters: Number(row.split_without_chapters) === 1
+    splitWithoutChapters: Number(row.split_without_chapters) === 1,
+    watchDeviceId: row.watch_device_id == null ? null : Number(row.watch_device_id)
 });
 
 export const createJobRepository = (database: Database.Database) => {
@@ -145,9 +149,10 @@ export const createJobRepository = (database: Database.Database) => {
                         email_status,
                         source_path,
                         browser_job_access_token_hash,
-                        split_without_chapters
+                        split_without_chapters,
+                        watch_device_id
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, 'pending', ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, 'pending', ?, ?, ?, ?)
                 `
                 )
                 .run(
@@ -162,7 +167,8 @@ export const createJobRepository = (database: Database.Database) => {
                     input.createdAt,
                     input.sourcePath,
                     input.browserJobAccessTokenHash,
-                    input.splitWithoutChapters ? 1 : 0
+                    input.splitWithoutChapters ? 1 : 0,
+                    input.watchDeviceId ?? null
                 );
             history.recordCreated(input);
         },
@@ -319,9 +325,10 @@ export const createJobRepository = (database: Database.Database) => {
                             email_status,
                             source_path,
                             browser_job_access_token_hash,
-                            split_without_chapters
+                            split_without_chapters,
+                            watch_device_id
                         )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, 'pending', ?, ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, 'pending', ?, ?, ?, ?)
                     `
                     )
                     .run(
@@ -336,7 +343,8 @@ export const createJobRepository = (database: Database.Database) => {
                         input.createdAt,
                         input.sourcePath,
                         input.browserJobAccessTokenHash,
-                        input.splitWithoutChapters ? 1 : 0
+                        input.splitWithoutChapters ? 1 : 0,
+                        input.watchDeviceId ?? null
                     );
 
                 return true;
@@ -970,5 +978,7 @@ export const toPublicJobStatus = (job: JobRecord) => ({
     completedAt: job.completedAt,
     expiresAt: job.expiresAt,
     emailStatus: job.emailStatus,
-    error: serializePublicError(job.publicErrorCode)
+    error: serializePublicError(job.publicErrorCode),
+    // Only whether a watch is linked; the device itself never leaves the server.
+    watchBound: job.watchDeviceId !== null
 });
