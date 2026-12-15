@@ -3,7 +3,7 @@ import type {JobRecord, JobRepository} from "./database";
 import {access, mkdir, rm, stat} from "node:fs/promises";
 import {basename, join, relative} from "node:path";
 import {createChapterZip as createChapterZipDefault} from "./archive";
-import {runCleanup} from "./cleanup";
+import {purgeJob, runCleanup} from "./cleanup";
 import {normalizeBaseUrl} from "./config";
 import {PublicJobError} from "./errors";
 import {createSignedDownloadToken} from "./ids";
@@ -295,10 +295,9 @@ export const processJob = async (
                 watchDeviceId === null
                     ? null
                     : splitLongChapters(inspection.chapters, config.watchMaxPartSeconds);
+            // Inspection already held the source chapters to maxChapters. Cutting adds at most
+            // maxAudiobookDurationSeconds / watchMaxPartSeconds files, so parts need no own cap.
             const plan = watchParts ? {...inspection, chapters: watchParts} : inspection;
-            if (plan.chapters.length > config.maxChapters) {
-                throw new PublicJobError("INVALID_CHAPTER_METADATA", "Too many chapters");
-            }
             jobs.updateProgress(job.internalId, 20, 0, plan.chapters.length);
             const chapterPaths = await splitChapters(
                 config.storageRoot,
@@ -371,6 +370,18 @@ export const processJob = async (
             return;
         }
         readyTransitionSucceeded = true;
+
+        // The library skips a book still processing when it is removed or its watch forgotten
+        // (purging then would race this worker), so the purge happens here instead.
+        if (job.watchDeviceId !== null && jobs.isWatchBookDropped(job.internalId)) {
+            await purgeJob(
+                config.storageRoot,
+                jobs,
+                {internalId: job.internalId, outputPath: readyArtifactPath},
+                completedAt.toISOString()
+            );
+            return;
+        }
 
         await cleanupReadyIntermediates(
             job.internalId,

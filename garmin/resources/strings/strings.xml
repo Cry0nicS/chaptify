@@ -11,6 +11,7 @@
     <string id="NoBooks">No books yet.\nAdd one, then sync.</string>
     <string id="SyncNow">Sync now</string>
     <string id="Syncing">Syncing books</string>
+    <string id="SyncStopped">Sync stopped</string>
     <string id="OnWatch">On watch</string>
     <string id="ReadyToSync">Ready to sync</string>
     <string id="FilesHeld">$1$ of $2$ files</string>

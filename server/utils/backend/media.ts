@@ -135,21 +135,22 @@ export interface WatchPart extends ChapterInfo {
 
 /**
  * Cuts every chapter longer than `maxSeconds` into equal parts titled "<chapter> (part n)", so no
- * file sent to a watch exceeds the cap. Shorter chapters pass through as part 0. Indexes are 0-based.
+ * file sent to a watch exceeds the cap. Shorter chapters pass through as part 0. Indexes are 0-based;
+ * an untitled chapter is named "Chapter N" after its place in the book.
  */
 export const splitLongChapters = (chapters: ChapterInfo[], maxSeconds: number): WatchPart[] =>
     chapters.flatMap((chapter, chapterIndex) => {
         const duration = chapter.end - chapter.start;
         const count = Math.ceil(duration / maxSeconds);
+        // Numbered by chapter, not by file: a split chapter before it adds files, not chapters.
+        const chapterTitle = sanitizeChapterTitle(chapter.title, `Chapter ${chapterIndex + 1}`);
 
         if (count <= 1) {
-            return [{...chapter, chapterIndex, partIndex: 0}];
+            return [{...chapter, title: chapterTitle, chapterIndex, partIndex: 0}];
         }
 
         // Shortened so the suffix survives the 90-character filename/title limit.
-        const title = sanitizeChapterTitle(chapter.title, `Chapter ${chapterIndex + 1}`)
-            .slice(0, 78)
-            .trim();
+        const title = chapterTitle.slice(0, 78).trim();
 
         return Array.from({length: count}, (_, partIndex) => ({
             title: `${title} (part ${partIndex + 1})`,

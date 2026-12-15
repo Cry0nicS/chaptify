@@ -962,7 +962,11 @@ export const createJobRepository = (database: Database.Database) => {
                 .run(publicJobId);
         },
 
-        /** Ticks against finished split jobs completed in `[from, to)` — the #29 go/no-go input. */
+        /**
+         * Ticks against finished split jobs completed in `[from, to)` — the #29 go/no-go input.
+         * Watch-bound jobs never show the tick, and only `markReady` sets `expires_at`, so a job
+         * purged before it finished is left out.
+         */
         garminInterestRate(from: string, to: string) {
             return database
                 .prepare(
@@ -971,11 +975,29 @@ export const createJobRepository = (database: Database.Database) => {
                     FROM jobs j
                     LEFT JOIN garmin_interest g ON g.public_job_id = j.public_job_id
                     WHERE j.kind = 'split'
+                        AND j.watch_device_id IS NULL
                         AND j.status IN ('ready', 'expired')
+                        AND j.expires_at IS NOT NULL
                         AND j.completed_at >= ? AND j.completed_at < ?
                 `
                 )
                 .get(from, to) as {ticks: number; finishedSplitJobs: number};
+        },
+
+        /** True when a watch-bound job's book was removed from the watch or its watch forgotten. */
+        isWatchBookDropped(internalId: string): boolean {
+            return (
+                database
+                    .prepare(
+                        `
+                    SELECT 1 FROM jobs j
+                    JOIN watch_devices d ON d.id = j.watch_device_id
+                    WHERE j.internal_id = ?
+                        AND (j.watch_removed_at IS NOT NULL OR d.revoked_at IS NOT NULL)
+                `
+                    )
+                    .get(internalId) !== undefined
+            );
         },
 
         /** Replaces a job's watch file rows, so a reprocessed job never lists a file twice. */

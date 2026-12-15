@@ -13,6 +13,7 @@ import {
 import {
     inspectAudioFile,
     splitChapters,
+    splitLongChapters,
     synthesizeSegments
 } from "../../server/utils/backend/media";
 
@@ -262,6 +263,24 @@ describe("fixed-length segment synthesis", () => {
 
         expect(segments.map((segment) => segment.title)).toEqual(["Part 1", "Part 2", "Part 3"]);
         expect(segments.at(-1)).toEqual({title: "Part 3", start: 3600, end: 4000});
+    });
+});
+
+describe("watch part planning", () => {
+    it("names an untitled chapter after its own place in the book, even after a split chapter", () => {
+        const parts = splitLongChapters(
+            [
+                {title: null, start: 0, end: 4},
+                {title: null, start: 4, end: 5}
+            ],
+            2
+        );
+
+        expect(parts.map((part) => part.title)).toEqual([
+            "Chapter 1 (part 1)",
+            "Chapter 1 (part 2)",
+            "Chapter 2"
+        ]);
     });
 });
 

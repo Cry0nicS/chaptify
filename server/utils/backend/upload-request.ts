@@ -5,6 +5,7 @@ import {join} from "node:path";
 import formidable, {errors as formidableErrors} from "formidable";
 import {z} from "zod";
 import {PublicJobError} from "./errors";
+import {WATCH_LINK_CODE_ALPHABET, WATCH_LINK_CODE_LENGTH} from "./ids";
 import {ensurePathInside} from "./paths";
 import {detectUploadExtension} from "./storage";
 
@@ -27,7 +28,15 @@ export const UPLOAD_FIELD_NAMES = [
 ] as const;
 
 const fieldsSchema = z.object({
-    email: z.string().email().max(320)
+    email: z.string().email().max(320),
+    // Blank means no watch; anything else must be a code a watch could have shown.
+    watchCode: z
+        .string()
+        .trim()
+        .toUpperCase()
+        .regex(new RegExp(`^([${WATCH_LINK_CODE_ALPHABET}]{${WATCH_LINK_CODE_LENGTH}})?$`))
+        .transform((code) => code || null)
+        .optional()
 });
 
 export interface ParsedUpload {
@@ -401,10 +410,16 @@ const singleValues = (raw: string | string[] | undefined): string[] =>
  */
 export const parseUploadFields = (parsed: ParsedUpload): UploadFields => {
     const emailValues = singleValues(parsed.fields.email);
-    const {email} = fieldsSchema.parse({email: emailValues[0]});
+    const watchCodeValues = singleValues(parsed.fields.watchCode);
+    const fields = fieldsSchema.safeParse({email: emailValues[0], watchCode: watchCodeValues[0]});
+    if (!fields.success) {
+        throw fields.error.issues.some((issue) => issue.path[0] === "watchCode")
+            ? new PublicJobError("WATCH_CODE_INVALID")
+            : fields.error;
+    }
+    const {email, watchCode = null} = fields.data;
     const outputFormatValues = singleValues(parsed.fields.outputFormat);
     const splitWithoutChaptersValues = singleValues(parsed.fields.splitWithoutChapters);
-    const watchCodeValues = singleValues(parsed.fields.watchCode);
     const allowedFieldNames = new Set<string>(UPLOAD_FIELD_NAMES);
     const fileValues = parsed.files.file;
     const files = Array.isArray(fileValues) ? fileValues : [fileValues];
@@ -433,7 +448,7 @@ export const parseUploadFields = (parsed: ParsedUpload): UploadFields => {
         outputFormatValues,
         // Multipart fields arrive as strings; treat only the explicit "true" as opt-in.
         splitWithoutChapters: splitWithoutChaptersValues[0] === "true",
-        watchCode: watchCodeValues[0]?.trim() || null
+        watchCode
     };
 };
 

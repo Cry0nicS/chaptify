@@ -33,9 +33,9 @@ The storage root must be writable by both API and worker. It is never served sta
   When `splitWithoutChapters` is true and the file has no embedded chapters, the worker splits it
   into fixed-length parts (see below) instead of failing.
   An optional `watchCode` (the code a watch shows) links the job to that watch. The code is claimed
-  in the same transaction that creates the job. An unknown, expired or used code fails with
+  in the same transaction that creates the job. A malformed, unknown, expired or used code fails with
   `400 WATCH_CODE_INVALID`; a watch already holding `NUXT_WATCH_MAX_PENDING_BOOKS` queued,
-  processing or ready books fails with `409 WATCH_LIBRARY_FULL`. Both take the normal abort path
+  processing or ready books it has not removed fails with `409 WATCH_LIBRARY_FULL`. Both take the normal abort path
   (partial file deleted, reservation released) and leave the code unclaimed. A watch-bound job is
   processed into MP3 files for the watch instead of a ZIP (see
   [Watch-bound jobs](#watch-bound-jobs)).
@@ -55,7 +55,8 @@ The storage root must be writable by both API and worker. It is never served sta
   any browser grants), removes the files, and releases the storage reservation — the same end state
   as the retention-window expiry, on demand. Works for both job kinds.
 - `POST /api/jobs/:jobId/garmin-interest` accepts the same-tab browser access credential and records
-  the "Send to my Garmin (coming soon)" tick for a ready split job (anything else is a `404`). See
+  the "Send to my Garmin (coming soon)" tick for a ready split job that is not watch-bound
+  (anything else is a `404`). See
   [Garmin Demand Gate](#garmin-demand-gate).
 - `GET /api/health` verifies API runtime, SQLite access, and writable storage.
 - `POST /api/contact` validates a contact-form submission (name, email, topic, message) and
@@ -69,9 +70,11 @@ The storage root must be writable by both API and worker. It is never served sta
   hour).
 - `POST /api/watch/link-codes` (`Authorization: Bearer <token>`) returns `{code, expiresAt}`: six
   characters without look-alikes (no 0/O, 1/I/L), single use, valid for 10 minutes, stored hashed.
+  Expiry is judged when the upload request starts, so a long upload begun in time still links.
   Rate limited per device (`NUXT_WATCH_LINK_CODE_RATE_LIMIT` per hour).
 - `POST /api/watch/devices/revoke` (bearer) revokes the device; its token and unclaimed codes stop
-  working, and its unacknowledged queued or ready books are purged.
+  working, and its unacknowledged queued or ready books are purged. A book still processing is
+  purged by the worker when processing ends, with no completion email.
 - `GET /api/watch/library?page=` (bearer) returns `{b: [{id, t, a, s, n}], next}`: the books linked
   to this watch (public job id, title, author or null, status, file count). `s` is `delivered`
   once the watch has acknowledged every file (whatever the job status), otherwise `preparing`
@@ -88,7 +91,8 @@ The storage root must be writable by both API and worker. It is never served sta
   like `POST /api/jobs/:jobId/delete` (files removed, reservation released, job `expired`) and stays
   listed as `delivered`, so the watch keeps its copy. Idempotent; another watch's book is a `404`.
 - `POST /api/watch/books/:bookId/remove` (bearer) drops the book from the library and purges its
-  files if still held (a book still processing keeps them until its retention window ends).
+  files if still held (a book still processing is purged by the worker when processing ends, with
+  no completion email).
   Idempotent; another watch's book is a `404`.
 
 Watch list pages are cut by size, not item count: each stays under 4 KB (titles and authors are
@@ -174,7 +178,7 @@ WHERE j.email IS NULL AND h.email IS NOT NULL;
 What survives indefinitely is the non-identifying remainder: book name, timestamps, file size,
 formats, status, and probed metadata. This reverses the table's original design, which retained the
 address forever. Replacing the address with an irreversible per-uploader hash was considered and
-rejected: a keyed hash whose secret the operator still holds is *pseudonymous*, not anonymous, so it
+rejected: a keyed hash whose secret the operator still holds is _pseudonymous_, not anonymous, so it
 would have preserved the liability the change exists to remove. The accepted cost is that
 unique-uploader and repeat-uploader counts are not answerable after delivery.
 
@@ -193,6 +197,9 @@ unticking is not tracked. The status endpoint exposes nothing about it.
 
 The go/no-go rule is: build #29 only if at least 20% of finished split jobs tick it over two weeks.
 "Finished" means the job reached `ready` (it may since have `expired`), counted by `completed_at`.
+Only `markReady` sets `expires_at`, which tells a finished job from one purged before it finished.
+Watch-bound jobs never show the checkbox (the endpoint answers them with `404`), so they are left
+out.
 Timestamps are stored as ISO strings with milliseconds, so keep that format in the range bounds:
 
 ```sql
@@ -202,7 +209,9 @@ SELECT COUNT(g.public_job_id) AS ticks,
 FROM jobs j
 LEFT JOIN garmin_interest g ON g.public_job_id = j.public_job_id
 WHERE j.kind = 'split'
+  AND j.watch_device_id IS NULL
   AND j.status IN ('ready', 'expired')
+  AND j.expires_at IS NOT NULL
   AND j.completed_at >= '2026-07-01T00:00:00.000Z' AND j.completed_at < '2026-07-15T00:00:00.000Z';
 ```
 
@@ -236,8 +245,9 @@ remains available until the configured retention period expires.
 A split job linked to a watch (`watchCode` on the upload) always produces MP3, whatever
 `outputFormat` says, with the same plan as above (stream copy for MP3 sources, libmp3lame 128 kbps
 otherwise). No file is longer than `NUXT_WATCH_MAX_PART_SECONDS` (default 3600): a longer chapter
-is cut into equal parts titled "<chapter> (part n)". `NUXT_MAX_CHAPTERS` bounds the total number of
-files. Each file is tagged with title, album (book title), artist (author) and track number. The
+is cut into equal parts titled "<chapter> (part n)", and an untitled chapter is named "Chapter N"
+after its place in the book. `NUXT_MAX_CHAPTERS` bounds the book's chapters, not the parts they are
+cut into. Each file is tagged with title, album (book title), artist (author) and track number. The
 `splitWithoutChapters` fallback works the same way.
 
 The files are kept under `jobs/<id>/output/` and no ZIP is built; the source is deleted as usual.

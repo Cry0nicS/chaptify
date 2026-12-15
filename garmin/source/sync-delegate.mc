@@ -49,9 +49,10 @@ class SyncDelegate extends Communications.SyncDelegate {
         WatchApi.getPage("/api/watch/library", 0, _token, method(:onLibraryPage));
     }
 
+    // Stopped by the user or the system: reported as a failure, never as a finished sync.
     function onStopSync() as Void {
         Communications.cancelAllRequests();
-        finish(null);
+        complete(WatchUi.loadResource(Rez.Strings.SyncStopped) as String);
     }
 
     function onLibraryPage(responseCode as Number, data as WatchApi.Body) as Void {
@@ -195,8 +196,7 @@ class SyncDelegate extends Communications.SyncDelegate {
     }
 
     private function finish(error as Number?) as Void {
-        Storage.deleteValue(REQUESTED_KEY);
-        Communications.notifySyncComplete(
+        complete(
             error == null
                 ? null
                 : (WatchUi.loadResource(WatchApi.errorMessage(error)) as String) +
@@ -204,5 +204,11 @@ class SyncDelegate extends Communications.SyncDelegate {
                       error +
                       ")"
         );
+    }
+
+    // A null message reports success.
+    private function complete(message as String?) as Void {
+        Storage.deleteValue(REQUESTED_KEY);
+        Communications.notifySyncComplete(message);
     }
 }
