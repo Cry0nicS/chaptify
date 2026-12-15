@@ -19,6 +19,7 @@ export interface ContactEmailInput {
 const CONTACT_TOPIC_LABELS: Record<ContactTopic, string> = {
     feature: "Feature suggestion",
     bug: "Bug report",
+    copyright: "Copyright or takedown",
     other: "Other"
 };
 

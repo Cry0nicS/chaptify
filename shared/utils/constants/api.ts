@@ -22,7 +22,7 @@ export const PUBLIC_PROCESSING_ERROR_CODES = [
 
 export const DEFAULT_JOB_RETENTION_HOURS = 12;
 
-export const CONTACT_TOPICS = ["feature", "bug", "other"] as const;
+export const CONTACT_TOPICS = ["feature", "bug", "copyright", "other"] as const;
 
 export const CONTACT_NAME_MAX_LENGTH = 100;
 

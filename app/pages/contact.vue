@@ -2,7 +2,11 @@
 import type {FormSubmitEvent} from "@nuxt/ui";
 import type {ContactRequest, ContactTopic} from "#shared/utils/types";
 import {reactive, ref} from "vue";
-import {contactRequestSchema, contactResponseSchema} from "#shared/utils/schemas";
+import {
+    contactRequestSchema,
+    contactResponseSchema,
+    contactTopicSchema
+} from "#shared/utils/schemas";
 
 definePageMeta({
     layout: "default"
@@ -11,7 +15,7 @@ definePageMeta({
 useSeo({
     title: "Contact",
     description:
-        "Suggest a feature, report a bug, or say hello — messages go straight to the developer's inbox."
+        "Suggest a feature, report a bug, send a copyright takedown notice, or say hello — messages go straight to the developer's inbox."
 });
 
 const topicItems: {label: string; description: string; value: ContactTopic}[] = [
@@ -26,6 +30,11 @@ const topicItems: {label: string; description: string; value: ContactTopic}[] = 
         value: "bug"
     },
     {
+        label: "Copyright or takedown",
+        description: "You hold the rights to audio processed with Chaptify.",
+        value: "copyright"
+    },
+    {
         label: "Other",
         description: "Anything else — questions, feedback, hello.",
         value: "other"
@@ -35,7 +44,8 @@ const topicItems: {label: string; description: string; value: ContactTopic}[] = 
 const state = reactive({
     name: "",
     email: "",
-    topic: undefined as ContactTopic | undefined,
+    // `/contact?topic=copyright` (linked from the privacy page) opens with that topic picked.
+    topic: contactTopicSchema.safeParse(useRoute().query.topic).data,
     message: "",
     // Honeypot — stays empty for humans; the server silently discards submissions that fill it.
     website: ""
@@ -146,6 +156,21 @@ const sendAnother = () => {
                         Say what you uploaded (format and rough size), which output format you
                         picked, and what happened instead of chapters. Please don't attach or link
                         the audiobook itself — a description is enough.
+                    </p>
+                </div>
+
+                <div class="pane pane-lift p-6">
+                    <div class="flex items-center gap-2.5">
+                        <UIcon
+                            name="i-lucide-copyright"
+                            class="text-primary size-4 shrink-0" />
+                        <h3 class="text-highlighted font-semibold">Copyright and takedown</h3>
+                    </div>
+                    <p class="text-muted mt-2.5 text-sm">
+                        If you hold the rights to audio someone processed with Chaptify or sent to a
+                        Garmin watch, pick “Copyright or takedown”. Name the work, say how you hold
+                        the rights, and give an address for the reply. Any matching files still on
+                        the server are deleted.
                     </p>
                 </div>
 
