@@ -52,6 +52,17 @@ The storage root must be writable by both API and worker. It is never served sta
 - `POST /api/contact` validates a contact-form submission (name, email, topic, message) and
   forwards it via Mailgun to `NUXT_CONTACT_RECIPIENT` with the sender's address as Reply-To.
   Nothing is persisted; the route is rate limited per IP (`NUXT_CONTACT_RATE_LIMIT` per hour).
+- `POST /api/watch/devices` registers a Garmin watch and returns `{deviceId, token}` once. Only the
+  token's SHA-256 hash is stored. Rate limited per IP (`NUXT_WATCH_REGISTRATION_RATE_LIMIT` per
+  hour).
+- `POST /api/watch/link-codes` (`Authorization: Bearer <token>`) returns `{code, expiresAt}`: six
+  characters without look-alikes (no 0/O, 1/I/L), single use, valid for 10 minutes, stored hashed.
+  Rate limited per device (`NUXT_WATCH_LINK_CODE_RATE_LIMIT` per hour).
+- `POST /api/watch/devices/revoke` (bearer) revokes the device; its token and unclaimed codes stop
+  working.
+
+Every bearer-authenticated watch route answers a missing, unknown or revoked token with a bare
+`401`.
 
 The status endpoint never returns download tokens, submitted email addresses, internal paths, or
 provider diagnostics.
@@ -288,6 +299,8 @@ Operational defaults:
 - `NUXT_EMAIL_RETRY_BASE_DELAY_SECONDS=60`
 - `NUXT_EMAIL_RETRY_MAX_DELAY_SECONDS=3600`
 - `NUXT_CONTACT_RATE_LIMIT=5`
+- `NUXT_WATCH_REGISTRATION_RATE_LIMIT=10`
+- `NUXT_WATCH_LINK_CODE_RATE_LIMIT=10`
 
 Completion emails are sent only to the address submitted with the upload. There is deliberately no
 BCC or operator-copy option: a copy of every completion email would put a plaintext recipient address
