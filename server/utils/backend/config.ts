@@ -61,7 +61,10 @@ const runtimeConfigSchema = z.object({
     mailgunKey: z.string().optional().default(""),
     mailgunSender: z.string().email().optional().or(z.literal("")),
     contactRecipient: z.string().email().optional().or(z.literal("")),
-    contactRateLimit: numericEnvSchema(5, 1)
+    contactRateLimit: numericEnvSchema(5, 1),
+    // Per hour: watch registrations per IP, and link codes per registered watch.
+    watchRegistrationRateLimit: numericEnvSchema(10, 1),
+    watchLinkCodeRateLimit: numericEnvSchema(10, 1)
 });
 
 export type BackendConfig = z.infer<typeof runtimeConfigSchema>;

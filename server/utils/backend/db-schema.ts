@@ -174,6 +174,25 @@ export const openDatabase = (storageRoot: string): Database.Database => {
             uploaded_at TEXT NOT NULL,
             completed_at TEXT
         );
+
+        -- A watch is its own identity: no account, just a bearer token whose hash lives here.
+        CREATE TABLE IF NOT EXISTS watch_devices (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            public_device_id TEXT NOT NULL UNIQUE,
+            token_hash TEXT NOT NULL UNIQUE,
+            created_at TEXT NOT NULL,
+            last_seen_at TEXT,
+            revoked_at TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS watch_link_codes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            code_hash TEXT NOT NULL UNIQUE,
+            device_id INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            used_at TEXT
+        );
     `);
             ensureColumn(
                 database,
@@ -229,6 +248,7 @@ export const openDatabase = (storageRoot: string): Database.Database => {
             ON browser_download_grants(expires_at, used_at, internal_id);
         CREATE INDEX IF NOT EXISTS idx_upload_history_uploaded_at
             ON upload_history(uploaded_at);
+        CREATE INDEX IF NOT EXISTS idx_watch_link_codes_device ON watch_link_codes(device_id);
     `);
         })
         .immediate();

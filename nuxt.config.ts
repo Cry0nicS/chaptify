@@ -79,6 +79,8 @@ export default defineNuxtConfig({
         mailgunSender: process.env.NUXT_MAILGUN_SENDER || "",
         contactRecipient: process.env.NUXT_CONTACT_RECIPIENT || "",
         contactRateLimit: "5",
+        watchRegistrationRateLimit: "10",
+        watchLinkCodeRateLimit: "10",
 
         public: {
             // Cloudflare Web Analytics beacon token (NUXT_PUBLIC_CLOUDFLARE_BEACON_TOKEN). The

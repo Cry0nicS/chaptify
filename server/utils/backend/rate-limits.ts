@@ -27,6 +27,8 @@ const uploadCounters = new Map<string, WindowCounter>();
 const jobCounters = new Map<string, WindowCounter>();
 const downloadCounters = new Map<string, WindowCounter>();
 const contactCounters = new Map<string, WindowCounter>();
+const watchRegistrationCounters = new Map<string, WindowCounter>();
+const watchLinkCodeCounters = new Map<string, WindowCounter>();
 const lastSweepAt = new WeakMap<Map<string, WindowCounter>, number>();
 
 let activeUploads = 0;
@@ -368,10 +370,24 @@ export const checkDownloadRateLimit = (ip: string, limit: number, windowMs: numb
 export const checkContactRateLimit = (ip: string, limit: number, windowMs: number): boolean =>
     incrementWindow(contactCounters, ip, limit, windowMs);
 
+export const checkWatchRegistrationRateLimit = (
+    ip: string,
+    limit: number,
+    windowMs: number
+): boolean => incrementWindow(watchRegistrationCounters, ip, limit, windowMs);
+
+export const checkWatchLinkCodeRateLimit = (
+    deviceId: string,
+    limit: number,
+    windowMs: number
+): boolean => incrementWindow(watchLinkCodeCounters, deviceId, limit, windowMs);
+
 export const resetRateLimitsForTests = () => {
     uploadCounters.clear();
     jobCounters.clear();
     downloadCounters.clear();
     contactCounters.clear();
+    watchRegistrationCounters.clear();
+    watchLinkCodeCounters.clear();
     activeUploads = 0;
 };
