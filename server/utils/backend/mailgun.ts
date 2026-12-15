@@ -4,7 +4,8 @@ import Mailgun from "mailgun.js";
 
 export interface MailgunSendInput {
     to: string;
-    downloadUrl: string;
+    /** Null for a watch-bound job: the watch downloads the files itself, so there is no link. */
+    downloadUrl: string | null;
     expiresInHours: number;
 }
 
@@ -70,22 +71,40 @@ export const createMailgunService = (config: BackendConfig) => {
                 throw new Error("Mailgun is not configured");
             }
 
-            const text = [
-                "Your audiobook is ready.",
-                "",
-                "Processing completed successfully. Download your chapter archive here:",
-                input.downloadUrl,
-                "",
-                `This link expires in ${input.expiresInHours} hours.`,
-                "The file will be deleted automatically after expiration."
-            ].join("\n");
-            const html = [
-                "<p>Your audiobook is ready.</p>",
-                "<p>Processing completed successfully.</p>",
-                `<p><a href="${input.downloadUrl}">Download your chapter archive</a></p>`,
-                `<p>This link expires in ${input.expiresInHours} hours.</p>`,
-                "<p>The file will be deleted automatically after expiration.</p>"
-            ].join("");
+            const {downloadUrl} = input;
+            const text =
+                downloadUrl === null
+                    ? [
+                          "Your audiobook is ready.",
+                          "",
+                          "Processing completed successfully. Your chapters are waiting for your watch:",
+                          "sync your watch on Wi-Fi to download them.",
+                          "",
+                          `If the watch has not synced within ${input.expiresInHours} hours, the files will be deleted automatically.`
+                      ].join("\n")
+                    : [
+                          "Your audiobook is ready.",
+                          "",
+                          "Processing completed successfully. Download your chapter archive here:",
+                          downloadUrl,
+                          "",
+                          `This link expires in ${input.expiresInHours} hours.`,
+                          "The file will be deleted automatically after expiration."
+                      ].join("\n");
+            const html =
+                downloadUrl === null
+                    ? [
+                          "<p>Your audiobook is ready.</p>",
+                          "<p>Processing completed successfully. Your chapters are waiting for your watch: sync your watch on Wi-Fi to download them.</p>",
+                          `<p>If the watch has not synced within ${input.expiresInHours} hours, the files will be deleted automatically.</p>`
+                      ].join("")
+                    : [
+                          "<p>Your audiobook is ready.</p>",
+                          "<p>Processing completed successfully.</p>",
+                          `<p><a href="${downloadUrl}">Download your chapter archive</a></p>`,
+                          `<p>This link expires in ${input.expiresInHours} hours.</p>`,
+                          "<p>The file will be deleted automatically after expiration.</p>"
+                      ].join("");
 
             try {
                 await withTimeout(

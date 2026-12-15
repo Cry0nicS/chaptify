@@ -39,6 +39,7 @@ export default defineEventHandler(async (event) => {
     if (
         !job?.outputPath ||
         !job.expiresAt ||
+        job.watchDeviceId !== null ||
         !verifySignedDownloadToken({
             token,
             internalId: job.internalId,
