@@ -5,6 +5,7 @@ import type {
     PublicProcessingErrorCode
 } from "../../../shared/utils/types";
 import {serializePublicError} from "./errors";
+import {createPublicId} from "./ids";
 import {createUploadHistoryRepository} from "./upload-history-repository";
 
 /**
@@ -124,6 +125,21 @@ const rowToJob = (row: Record<string, unknown>): JobRecord => ({
     splitWithoutChapters: Number(row.split_without_chapters) === 1,
     watchDeviceId: row.watch_device_id == null ? null : Number(row.watch_device_id)
 });
+
+/** One audio file a watch-bound job keeps for its watch. Indexes are 0-based. */
+export interface WatchChapterInput {
+    chapterIndex: number;
+    partIndex: number;
+    title: string;
+    durationSeconds: number;
+    sizeBytes: number;
+    /** Relative to the storage root. */
+    relativePath: string;
+}
+
+export interface WatchChapterRecord extends WatchChapterInput {
+    chapterId: string;
+}
 
 export const createJobRepository = (database: Database.Database) => {
     const history = createUploadHistoryRepository(database);
@@ -961,6 +977,57 @@ export const createJobRepository = (database: Database.Database) => {
                 )
                 .get(from, to) as {ticks: number; finishedSplitJobs: number};
         },
+
+        /** Replaces a job's watch file rows, so a reprocessed job never lists a file twice. */
+        recordWatchChapters: database.transaction(
+            (internalId: string, deviceId: number, chapters: WatchChapterInput[]) => {
+                database
+                    .prepare("DELETE FROM watch_chapters WHERE job_internal_id = ?")
+                    .run(internalId);
+                const insert = database.prepare(`
+                    INSERT INTO watch_chapters (
+                        public_chapter_id, job_internal_id, device_id, chapter_index, part_index,
+                        title, duration_seconds, size_bytes, relative_path
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                `);
+                for (const chapter of chapters) {
+                    insert.run(
+                        createPublicId(),
+                        internalId,
+                        deviceId,
+                        chapter.chapterIndex,
+                        chapter.partIndex,
+                        chapter.title,
+                        chapter.durationSeconds,
+                        chapter.sizeBytes,
+                        chapter.relativePath
+                    );
+                }
+            }
+        ),
+
+        /** A job's watch files in playback order. */
+        listWatchChapters(internalId: string): WatchChapterRecord[] {
+            return database
+                .prepare(
+                    `
+                    SELECT public_chapter_id AS chapterId, chapter_index AS chapterIndex,
+                        part_index AS partIndex, title, duration_seconds AS durationSeconds,
+                        size_bytes AS sizeBytes, relative_path AS relativePath
+                    FROM watch_chapters
+                    WHERE job_internal_id = ?
+                    ORDER BY chapter_index, part_index
+                `
+                )
+                .all(internalId) as WatchChapterRecord[];
+        },
+
+        deleteWatchChapters(internalId: string) {
+            database
+                .prepare("DELETE FROM watch_chapters WHERE job_internal_id = ?")
+                .run(internalId);
+        },
+
         recordHistoryInspection: history.recordInspection,
         listUploadHistory: history.list
     };

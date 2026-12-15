@@ -3,7 +3,7 @@ import {mkdir, rm, stat} from "node:fs/promises";
 import {join} from "node:path";
 import {z} from "zod";
 import {PublicJobError} from "./errors";
-import {buildChapterFilenames, ensurePathInside} from "./paths";
+import {buildChapterFilenames, ensurePathInside, sanitizeChapterTitle} from "./paths";
 import {runProcess} from "./process";
 
 /**
@@ -126,6 +126,43 @@ export const synthesizeSegments = (duration: number, segmentSeconds: number): Ch
 
     return segments;
 };
+
+/** A chapter, or one part of a chapter too long for a watch, with its place in the book. */
+export interface WatchPart extends ChapterInfo {
+    chapterIndex: number;
+    partIndex: number;
+}
+
+/**
+ * Cuts every chapter longer than `maxSeconds` into equal parts titled "<chapter> (part n)", so no
+ * file sent to a watch exceeds the cap. Shorter chapters pass through as part 0. Indexes are 0-based.
+ */
+export const splitLongChapters = (chapters: ChapterInfo[], maxSeconds: number): WatchPart[] =>
+    chapters.flatMap((chapter, chapterIndex) => {
+        const duration = chapter.end - chapter.start;
+        const count = Math.ceil(duration / maxSeconds);
+
+        if (count <= 1) {
+            return [{...chapter, chapterIndex, partIndex: 0}];
+        }
+
+        // Shortened so the suffix survives the 90-character filename/title limit.
+        const title = sanitizeChapterTitle(chapter.title, `Chapter ${chapterIndex + 1}`)
+            .slice(0, 78)
+            .trim();
+
+        return Array.from({length: count}, (_, partIndex) => ({
+            title: `${title} (part ${partIndex + 1})`,
+            start: chapter.start + (duration * partIndex) / count,
+            end: chapter.start + (duration * (partIndex + 1)) / count,
+            chapterIndex,
+            partIndex
+        }));
+    });
+
+/** The chapter title a split output file was tagged with, read back from its "NN - Title.ext" name. */
+export const chapterTitleFromFilename = (filename: string): string =>
+    filename.slice(filename.indexOf(" - ") + 3, filename.lastIndexOf("."));
 
 /** Reads a non-empty string tag case-insensitively; ffprobe tag casing varies by container. */
 const readFormatTag = (tags: Record<string, unknown> | undefined, name: string): string | null => {
@@ -409,14 +446,12 @@ export const splitChapters = async (
             }
 
             const outputPath = ensurePathInside(storageRoot, join(safeChapterDirectory, filename));
-            const chapterTitle = filename.slice(
-                filename.indexOf(" - ") + 3,
-                -`.${spec.extension}`.length
-            );
+            const chapterTitle = chapterTitleFromFilename(filename);
             const track = `${index + 1}/${inspection.chapters.length}`;
-            const metadataArgs = inspection.bookTitle
-                ? ["-metadata", `album=${inspection.bookTitle}`]
-                : [];
+            const metadataArgs = [
+                ...(inspection.bookTitle ? ["-metadata", `album=${inspection.bookTitle}`] : []),
+                ...(inspection.author ? ["-metadata", `artist=${inspection.author}`] : [])
+            ];
 
             try {
                 await runProcess(
