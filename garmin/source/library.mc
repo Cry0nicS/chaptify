@@ -6,11 +6,14 @@ import Toybox.WatchUi;
 // The books on the watch: one Storage record per book, never one per file, so storage grows with
 // books. Storage "books" holds the listed book ids in library order; "book:<id>" holds
 // {"t" title, "a" author or null, "s" server status, "n" file count, "r" ContentRef ids of the
-// files downloaded so far, in playback order}.
+// files downloaded so far, in playback order}; "pos:<id>" holds where the book was left
+// ([file index, seconds]), kept apart so saving it doesn't rewrite the file list; "playing" holds
+// the id of the book the player plays.
 module Library {
     typedef Record as Dictionary<Storage.KeyType, Storage.ValueType>;
 
     const IDS_KEY = "books";
+    const PLAYING_KEY = "playing";
 
     function ids() as Array<String> {
         var ids = Storage.getValue(IDS_KEY);
@@ -24,6 +27,57 @@ module Library {
 
     function save(id as String, record as Record) as Void {
         Storage.setValue("book:" + id, record);
+    }
+
+    function resume(id as String) as Playback.Resume? {
+        return Storage.getValue("pos:" + id) as Playback.Resume?;
+    }
+
+    function saveResume(id as String, resume as Playback.Resume) as Void {
+        Storage.setValue("pos:" + id, resume as Array<Storage.ValueType>);
+    }
+
+    // Makes `id` the book the player plays.
+    function play(id as String) as Void {
+        Storage.setValue(PLAYING_KEY, id);
+    }
+
+    // The book the player plays: the chosen one while it has files, else the first that has any.
+    function playing() as String? {
+        var ids = ids();
+        var chosen = Storage.getValue(PLAYING_KEY);
+
+        if (chosen instanceof String && ids.indexOf(chosen) >= 0) {
+            ids = [chosen].addAll(ids);
+        }
+
+        for (var i = 0; i < ids.size(); i++) {
+            var record = get(ids[i]);
+
+            if (record != null && held(record).size() > 0) {
+                return ids[i];
+            }
+        }
+
+        return null;
+    }
+
+    // Drops a book removed on the watch: its record, its spot and its selection. Call prune()
+    // afterwards to delete its files.
+    function forget(id as String) as Void {
+        var ids = ids();
+        ids.remove(id);
+        Storage.setValue(IDS_KEY, ids as Array<Storage.ValueType>);
+        drop(id);
+
+        if (id.equals(Storage.getValue(PLAYING_KEY))) {
+            Storage.deleteValue(PLAYING_KEY);
+        }
+    }
+
+    function drop(id as String) as Void {
+        Storage.deleteValue("book:" + id);
+        Storage.deleteValue("pos:" + id);
     }
 
     // The ContentRef ids of the book's downloaded files.
@@ -55,7 +109,7 @@ module Library {
         Storage.setValue(IDS_KEY, listed as Array<Storage.ValueType>);
 
         for (var i = 0; i < gone.size(); i++) {
-            Storage.deleteValue("book:" + gone[i]);
+            drop(gone[i]);
         }
 
         prune();
@@ -121,6 +175,38 @@ module Library {
         }
 
         return gone;
+    }
+
+    // The ids of a book's files ({id, i chapter index, p part index}) in playback order. An
+    // insertion sort: Array.sort needs API 5 and books hold tens of files, not thousands.
+    function order(chapters as Array<Dictionary>) as Array<String> {
+        var sorted = [] as Array<Dictionary>;
+
+        for (var i = 0; i < chapters.size(); i++) {
+            var chapter = chapters[i];
+            var at = sorted.size();
+
+            while (at > 0 && comesBefore(chapter, sorted[at - 1])) {
+                at--;
+            }
+
+            sorted = sorted.slice(0, at).add(chapter).addAll(sorted.slice(at, null));
+        }
+
+        var ids = new Array<String>[sorted.size()];
+
+        for (var i = 0; i < sorted.size(); i++) {
+            ids[i] = sorted[i]["id"] as String;
+        }
+
+        return ids;
+    }
+
+    function comesBefore(a as Dictionary, b as Dictionary) as Boolean {
+        var ai = a["i"] as Number;
+        var bi = b["i"] as Number;
+
+        return ai < bi || (ai == bi && (a["p"] as Number) < (b["p"] as Number));
     }
 
     // What a sync does for a listed book: fetch its missing files, acknowledge it once every file

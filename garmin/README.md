@@ -7,7 +7,10 @@ part of `npm run build`. The spec is issue #29 ("Watch app"); background researc
 What it does today: the playback configuration menu offers
 
 - **Books**: every book in the watch's library with its status (on watch, files downloaded so far,
-  preparing, failed, expired). Playing and removing a book come with playback (#38).
+  preparing, failed, expired). Picking one offers **Play** (once it has a file on the watch), which
+  makes it the book the player plays and opens the player, and **Remove**, which calls
+  `POST /api/watch/books/:bookId/remove` and then deletes the book's files on the watch. The server
+  stops listing a removed book, so the next sync doesn't bring it back. Remove needs a connection.
 - **Add a book**: registers the watch with `POST /api/watch/devices` the first time, then shows a
   link code from `POST /api/watch/link-codes`.
 - **Sync now**: starts a Wi-Fi sync (below).
@@ -26,28 +29,39 @@ A sync run (`source/sync-delegate.mc`, a `Communications.SyncDelegate`):
 4. Acknowledges each book once every file is held (`POST /api/watch/books/:bookId/synced`), which
    lets the server purge it. A failed acknowledgement is retried by the next sync.
 
+Files are ordered by chapter index, then part index, before they download.
+
 Books listed as `preparing`, `failed` or `expired` are skipped. A sync only runs when **Sync now**
 asked for one, so system-started syncs don't repeat with nothing to do.
 
+Playback (`source/content-delegate.mc`) plays the chosen book's downloaded files in that order. Next
+and previous move between chapters and stop at the book's first and last file. The player shows the
+chapter title from the file's tags and the book title as the artist. Where the book was left (file
+and second) is saved on every move between files and from the player's `onSong` events (pause, stop,
+skip forward or back), so the book resumes there on the next run. Each book keeps its own spot, so
+switching books loses nothing. A finished book starts over.
+
 ## Layout
 
-| File                          | Holds                                                                          |
-| ----------------------------- | ------------------------------------------------------------------------------ |
-| `source/chaptify-app.mc`      | The app class and its entry points.                                            |
-| `source/main-menu.mc`         | The playback configuration menu and the Books list.                            |
-| `source/sync-delegate.mc`     | The Wi-Fi sync run.                                                            |
-| `source/library.mc`           | The books on the watch: per-book records, mirroring and what a sync does next. |
-| `source/library-test.mc`      | `(:test)` unit tests for the decisions in `library.mc`.                        |
-| `source/pairing.mc`           | Register, fetch a link code, forget.                                           |
-| `source/status-view.mc`       | The screen that shows progress, the code and its expiry, or an error.          |
-| `source/watch-api.mc`         | The `/api/watch` requests, response and page parsing, and error messages.      |
-| `source/watch-api-test.mc`    | `(:test)` unit tests for the parsing in `watch-api.mc`.                        |
-| `source/content-delegate.mc`  | An empty content iterator, required so playback mode doesn't crash. #38 fills it. |
-| `source/config.mc`            | The server base URL, picked at build time.                                     |
+| File                         | Holds                                                                                     |
+| ---------------------------- | ----------------------------------------------------------------------------------------- |
+| `source/chaptify-app.mc`     | The app class and its entry points.                                                       |
+| `source/main-menu.mc`        | The playback configuration menu, the Books list and each book's Play and Remove.          |
+| `source/sync-delegate.mc`    | The Wi-Fi sync run.                                                                       |
+| `source/library.mc`          | The books on the watch: per-book records, mirroring and what a sync does next.            |
+| `source/library-test.mc`     | `(:test)` unit tests for the decisions in `library.mc`.                                   |
+| `source/playback.mc`         | Where a book is: resume start, next and previous, and saving the spot from player events. |
+| `source/playback-test.mc`    | `(:test)` unit tests for `playback.mc`.                                                   |
+| `source/pairing.mc`          | Register, fetch a link code, remove a book, forget.                                       |
+| `source/status-view.mc`      | The screen that shows progress, the code and its expiry, or an error.                     |
+| `source/watch-api.mc`        | The `/api/watch` requests, response and page parsing, and error messages.                 |
+| `source/watch-api-test.mc`   | `(:test)` unit tests for the parsing in `watch-api.mc`.                                   |
+| `source/content-delegate.mc` | The content iterator the player plays the chosen book through.                            |
+| `source/config.mc`           | The server base URL, picked at build time.                                                |
 
-`Application.Storage` holds the bearer token, the listed book ids, and one record per book: title,
-author, server status, file count and the ids of the files downloaded so far. It grows with the
-number of books, not with use.
+`Application.Storage` holds the bearer token, the listed book ids, the chosen book, and per book one
+record (title, author, server status, file count and the ids of the files downloaded so far) and one
+resume spot (file and second). It grows with the number of books, not with use.
 
 ## Setup
 
@@ -90,8 +104,9 @@ LOCAL=1 ./build.sh vivoactive5
 "$sdk/bin/monkeydo" bin/chaptify-vivoactive5.prg vivoactive5
 ```
 
-The app starts in playback mode, which plays nothing yet. Choose **Settings > Media Mode > Playback
-Configuration** in the simulator and run it again to get the menu.
+The app starts in playback mode, which plays the chosen book (nothing before a sync). Choose
+**Settings > Media Mode > Playback Configuration** in the simulator and run it again to get the
+menu.
 
 To reach a local server:
 

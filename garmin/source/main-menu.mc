@@ -1,4 +1,5 @@
 import Toybox.Lang;
+import Toybox.Media;
 import Toybox.WatchUi;
 
 // The playback configuration menu, which holds the whole app.
@@ -13,21 +14,22 @@ module MainMenu {
         return [menu, new MainMenuDelegate()];
     }
 
-    // Shows the status screen and starts a pairing action on it.
-    function run(action as Symbol) as Void {
+    // Shows the status screen and starts a server action on it.
+    function run(action as Symbol, bookId as String?) as Void {
         var view = new StatusView();
         WatchUi.pushView(view, null, WatchUi.SLIDE_LEFT);
         var pairing = new Pairing(view);
 
         if (action == :addBook) {
             pairing.addBook();
+        } else if (action == :remove) {
+            pairing.removeBook(bookId as String);
         } else {
             pairing.forget();
         }
     }
 
-    // Every book in library order, with its status. shortcut: selecting a book does nothing yet;
-    // playback (#38) makes it play or remove the book.
+    // Every book in library order, with its status; picking one offers Play and Remove.
     function showBooks() as Void {
         var ids = Library.ids();
 
@@ -53,7 +55,74 @@ module MainMenu {
             }
         }
 
-        WatchUi.pushView(menu, new WatchUi.Menu2InputDelegate(), WatchUi.SLIDE_LEFT);
+        WatchUi.pushView(menu, new BooksMenuDelegate(), WatchUi.SLIDE_LEFT);
+    }
+
+    // Play only once the book has a file on the watch; Remove always.
+    function showBook(id as String) as Void {
+        var record = Library.get(id);
+
+        if (record == null) {
+            return;
+        }
+
+        var menu = new WatchUi.Menu2({:title => record["t"] as String});
+
+        if (Library.held(record).size() > 0) {
+            menu.addItem(new WatchUi.MenuItem(Rez.Strings.Play, null, :play, null));
+        }
+
+        menu.addItem(new WatchUi.MenuItem(Rez.Strings.Remove, null, :remove, null));
+        WatchUi.pushView(menu, new BookMenuDelegate(id), WatchUi.SLIDE_LEFT);
+    }
+}
+
+class BooksMenuDelegate extends WatchUi.Menu2InputDelegate {
+    function initialize() {
+        Menu2InputDelegate.initialize();
+    }
+
+    function onSelect(item as MenuItem) as Void {
+        MainMenu.showBook(item.getId() as String);
+    }
+}
+
+class BookMenuDelegate extends WatchUi.Menu2InputDelegate {
+    private var _id as String;
+
+    function initialize(id as String) {
+        Menu2InputDelegate.initialize();
+        _id = id;
+    }
+
+    function onSelect(item as MenuItem) as Void {
+        if (item.getId() == :play) {
+            Library.play(_id);
+            Media.startPlayback(null);
+        } else {
+            WatchUi.pushView(
+                new WatchUi.Confirmation(WatchUi.loadResource(Rez.Strings.RemoveConfirm) as String),
+                new RemoveConfirmDelegate(_id),
+                WatchUi.SLIDE_IMMEDIATE
+            );
+        }
+    }
+}
+
+class RemoveConfirmDelegate extends WatchUi.ConfirmationDelegate {
+    private var _id as String;
+
+    function initialize(id as String) {
+        ConfirmationDelegate.initialize();
+        _id = id;
+    }
+
+    function onResponse(response as Confirm) as Boolean {
+        if (response == WatchUi.CONFIRM_YES) {
+            MainMenu.run(:remove, _id);
+        }
+
+        return true;
     }
 }
 
@@ -68,7 +137,7 @@ class MainMenuDelegate extends WatchUi.Menu2InputDelegate {
         if (id == :books) {
             MainMenu.showBooks();
         } else if (id == :addBook) {
-            MainMenu.run(:addBook);
+            MainMenu.run(:addBook, null);
         } else if (id == :sync) {
             SyncDelegate.request();
         } else {
@@ -88,7 +157,7 @@ class ForgetConfirmDelegate extends WatchUi.ConfirmationDelegate {
 
     function onResponse(response as Confirm) as Boolean {
         if (response == WatchUi.CONFIRM_YES) {
-            MainMenu.run(:forget);
+            MainMenu.run(:forget, null);
         }
 
         return true;

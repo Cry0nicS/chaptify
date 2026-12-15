@@ -27,6 +27,10 @@ module WatchApi {
         post("/api/watch/devices/revoke", token, callback);
     }
 
+    function removeBook(token as String, bookId as String, callback as Callback) as Void {
+        post("/api/watch/books/" + bookId + "/remove", token, callback);
+    }
+
     function post(path as String, token as String?, callback as Callback) as Void {
         send(path, {}, Communications.HTTP_REQUEST_METHOD_POST, token, callback);
     }
@@ -159,8 +163,9 @@ module WatchApi {
         return page;
     }
 
-    // A GET /api/watch/books/:bookId/chapters page reduced to its chapter ids, in playback order,
-    // or null. The rest of each chapter is in the downloaded file's tags.
+    // A GET /api/watch/books/:bookId/chapters page: each file's id, chapter index and part index
+    // ({id, i, p}, as Library.order takes them), or null. The rest of each chapter is in the
+    // downloaded file's tags.
     function parseChaptersPage(responseCode as Number, data as Body) as Page? {
         var page = parsePage(responseCode, data, "c");
 
@@ -169,20 +174,21 @@ module WatchApi {
         }
 
         var chapters = page[:items] as Array;
-        var ids = new Array<String>[chapters.size()];
 
         for (var i = 0; i < chapters.size(); i++) {
             var chapter = chapters[i];
-            var id = chapter instanceof Dictionary ? chapter["id"] : null;
 
-            if (!(id instanceof String)) {
+            if (
+                !(chapter instanceof Dictionary) ||
+                !(chapter["id"] instanceof String) ||
+                !(chapter["i"] instanceof Number) ||
+                !(chapter["p"] instanceof Number)
+            ) {
                 return null;
             }
-
-            ids[i] = id;
         }
 
-        return {:items => ids, :next => page[:next]};
+        return page;
     }
 
     // The items under `key` and the `next` offset of a paginated 200 response, or null.
