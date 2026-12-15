@@ -1,4 +1,4 @@
-import {copyFile, mkdir, readFile, stat} from "node:fs/promises";
+import {access, copyFile, mkdir, readFile, stat} from "node:fs/promises";
 import {join} from "node:path";
 import {describe, expect, it, vi} from "vitest";
 import {createJobRepository, openDatabase} from "../../server/utils/backend/database";
@@ -31,7 +31,7 @@ const readAllPages = <T>(read: (page: number) => {items: T[]; next: number | nul
 };
 
 describe("watch protocol", () => {
-    it("register, link, upload, process, then page the library and chapters and fetch MP3 audio", async () => {
+    it("register, link, upload, process, page the library and chapters, fetch MP3 audio, then acknowledge", async () => {
         const storageRoot = await makeStorageRoot();
         // The synthetic book has two 2-second chapters; a 1.5-second cap cuts each into two parts.
         const config = {...makeConfig(storageRoot), watchMaxPartSeconds: 1.5};
@@ -47,6 +47,15 @@ describe("watch protocol", () => {
         await mkdir(sourceDirectory, {recursive: true});
         const sourcePath = join(sourceDirectory, "source.m4b");
         await copyFile(await createSyntheticAudiobook(storageRoot, "m4b"), sourcePath);
+        jobs.createStorageReservationIfCapacity(
+            {
+                ownerId: "protocol-job",
+                reservedBytes: 1,
+                createdAt: new Date().toISOString(),
+                expiresAt: new Date(Date.now() + 60_000).toISOString()
+            },
+            Number.MAX_SAFE_INTEGER
+        );
         jobs.createJob({
             publicJobId: "protocol-public-id",
             internalId: "protocol-job",
@@ -112,5 +121,18 @@ describe("watch protocol", () => {
             expect(probed.format.tags?.artist).toBe("Synthetic Author");
             expect(probed.format.tags?.track).toBe(`${index + 1}/4`);
         }
+
+        // The watch has every file: Chaptify drops its copy, the library keeps the book.
+        expect(
+            await watch.acknowledgeBook(
+                device,
+                books[0]!.id,
+                chapters.map((chapter) => chapter.id)
+            )
+        ).toEqual({s: "delivered"});
+        await expect(access(join(storageRoot, "jobs", "protocol-job"))).rejects.toThrow();
+        expect(jobs.hasActiveStorageReservation("protocol-job")).toBe(false);
+        expect(watch.listLibrary(device, 0).b).toEqual([{...books[0], s: "delivered"}]);
+        expect(await watch.openChapterAudio(device, chapters[0]!.id)).toBeNull();
     });
 });

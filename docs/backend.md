@@ -68,10 +68,11 @@ The storage root must be writable by both API and worker. It is never served sta
   characters without look-alikes (no 0/O, 1/I/L), single use, valid for 10 minutes, stored hashed.
   Rate limited per device (`NUXT_WATCH_LINK_CODE_RATE_LIMIT` per hour).
 - `POST /api/watch/devices/revoke` (bearer) revokes the device; its token and unclaimed codes stop
-  working.
+  working, and its unacknowledged queued or ready books are purged.
 - `GET /api/watch/library?page=` (bearer) returns `{b: [{id, t, a, s, n}], next}`: the books linked
-  to this watch (public job id, title, author or null, status, file count). `s` is `preparing`
-  (queued or processing), `ready`, `failed` or `expired`.
+  to this watch (public job id, title, author or null, status, file count). `s` is `delivered`
+  once the watch has acknowledged every file (whatever the job status), otherwise `preparing`
+  (queued or processing), `ready`, `failed` or `expired`. Removed books are not listed.
 - `GET /api/watch/books/:bookId/chapters?page=` (bearer) returns `{c: [{id, i, p, t, d, b}], next}`:
   the book's files in playback order (chapter id, 0-based chapter and part index, title, seconds,
   bytes). Another watch's book is a `404`.
@@ -79,6 +80,12 @@ The storage root must be writable by both API and worker. It is never served sta
   `Content-Length`, as often as asked while the book is `ready`; otherwise, or for another watch's
   file, a `404`. Limited per watch (`NUXT_WATCH_AUDIO_RATE_LIMIT` files per hour, `429` beyond),
   not by the per-IP download limit.
+- `POST /api/watch/books/:bookId/synced` (bearer, body `{chapterIds: [...]}`) marks those files
+  delivered and returns `{s}`, the book's status. Once every file is delivered the book is purged
+  like `POST /api/jobs/:jobId/delete` (files removed, reservation released, job `expired`) and stays
+  listed as `delivered`, so the watch keeps its copy. Idempotent; another watch's book is a `404`.
+- `POST /api/watch/books/:bookId/remove` (bearer) drops the book from the library and purges its
+  files if still held. Idempotent; another watch's book is a `404`.
 
 Watch list pages are cut by size, not item count: each stays under 4 KB (titles and authors are
 clipped to 255 characters). `page` is an offset; pass the previous page's `next` until it is `null`.
@@ -243,8 +250,9 @@ Cleanup runs on worker startup, periodically in the worker loop, and can be run 
 their output artifact and remaining job directory removed, credentials invalidated, and status
 changed to `expired`. A user can trigger this same purge immediately via `POST /api/jobs/:jobId/delete`
 rather than waiting for expiry. Failed jobs are anonymized and lose their retained files. Abandoned
-upload files and orphan job directories are removed best-effort. Cleanup is idempotent and refuses
-to remove paths outside `NUXT_STORAGE_ROOT`.
+upload files and orphan job directories are removed best-effort. Expired, unused watch link codes
+are deleted. Job rows are never deleted, so a delivered watch book that has not been removed stays in
+the watch's library. Cleanup is idempotent and refuses to remove paths outside `NUXT_STORAGE_ROOT`.
 
 ## Local Startup
 

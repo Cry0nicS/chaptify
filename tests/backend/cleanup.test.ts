@@ -6,6 +6,7 @@ import {createChapterZip} from "../../server/utils/backend/archive";
 import {purgeJob, runCleanup} from "../../server/utils/backend/cleanup";
 
 import {ensurePathInside, safeRemoveInside} from "../../server/utils/backend/paths";
+import {createWatchLibrary} from "../../server/utils/backend/watch-library";
 
 import {
     createQueuedJob,
@@ -167,4 +168,104 @@ describe("cleanup and archive safety", () => {
         expect(code).not.toBe("timeout");
         expect(Date.now() - startedAt).toBeLessThan(4000);
     }, 10_000);
+});
+
+describe("cleanup and the watch library", () => {
+    const hourAgo = () => new Date(Date.now() - 60 * 60 * 1000);
+
+    const setUp = async () => {
+        const {storageRoot, database, jobs} = await createRepository();
+        const config = makeConfig(storageRoot);
+        const watch = createWatchLibrary(database, config);
+        const device = watch.authenticateDevice(watch.registerDevice().token)!;
+
+        return {storageRoot, database, jobs, config, watch, device};
+    };
+
+    /** A ready watch book with one file on disk, expiring at `expiresAt`. */
+    const addReadyBook = async (
+        {storageRoot, jobs}: {storageRoot: string; jobs: Awaited<ReturnType<typeof setUp>>["jobs"]},
+        deviceId: number,
+        internalId: string,
+        expiresAt: string
+    ) => {
+        const now = new Date().toISOString();
+        jobs.createJob({
+            publicJobId: `${internalId}-public`,
+            internalId,
+            kind: "split",
+            displayFilename: "Book.m4b",
+            sourceFormat: "m4b",
+            outputFormat: "m4b",
+            fileSize: 100,
+            email: null,
+            sourcePath: join(storageRoot, "jobs", internalId, "source", "source.m4b"),
+            createdAt: now,
+            browserJobAccessTokenHash: null,
+            splitWithoutChapters: false,
+            watchDeviceId: deviceId
+        });
+        jobs.claimQueuedJob(now);
+        const relativePath = `jobs/${internalId}/output/0.mp3`;
+        await mkdir(join(storageRoot, "jobs", internalId, "output"), {recursive: true});
+        await writeFile(join(storageRoot, relativePath), "audio");
+        jobs.recordWatchChapters(internalId, deviceId, [
+            {
+                chapterIndex: 0,
+                partIndex: 0,
+                title: "Chapter",
+                durationSeconds: 1,
+                sizeBytes: 5,
+                relativePath
+            }
+        ]);
+        jobs.markReady(
+            internalId,
+            join(storageRoot, "jobs", internalId, "output"),
+            null,
+            now,
+            expiresAt
+        );
+
+        return `${internalId}-public`;
+    };
+
+    it("removes expired, unused link codes and keeps live ones", async () => {
+        const {database, jobs, config, watch, device} = await setUp();
+        watch.issueLinkCode(device, hourAgo());
+        const live = watch.issueLinkCode(device);
+
+        await runCleanup(config, jobs);
+
+        const {count} = database
+            .prepare("SELECT COUNT(*) AS count FROM watch_link_codes")
+            .get() as {
+            count: number;
+        };
+        expect(count).toBe(1);
+        expect(watch.claimLinkCode(live.code)?.deviceId).toBe(device.deviceId);
+    });
+
+    it("keeps a delivered book listed, and lists an unsynced book purged by expiry as expired", async () => {
+        const context = await setUp();
+        const {jobs, config, watch, device} = context;
+        const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+        const delivered = await addReadyBook(context, device.id, "delivered-book", future);
+        const [file] = jobs.listWatchChapters("delivered-book");
+        await watch.acknowledgeBook(device, delivered, [file!.chapterId]);
+        const unsynced = await addReadyBook(
+            context,
+            device.id,
+            "unsynced-book",
+            hourAgo().toISOString()
+        );
+
+        await runCleanup(config, jobs);
+
+        expect(watch.listLibrary(device, 0).b).toMatchObject([
+            {id: delivered, s: "delivered"},
+            {id: unsynced, s: "expired"}
+        ]);
+        await expect(access(join(context.storageRoot, "jobs", "unsynced-book"))).rejects.toThrow();
+    });
 });

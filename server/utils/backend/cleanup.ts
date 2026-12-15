@@ -137,6 +137,7 @@ export const runCleanup = async (
     jobs.expirePendingEmails(now);
     jobs.releaseExpiredStorageReservations(now);
     jobs.purgeBrowserDownloadGrants(now, grantUsedBefore);
+    jobs.deleteExpiredWatchLinkCodes(now);
     const expiredJobs = jobs.listExpiredReadyJobs(now);
 
     for (const job of expiredJobs) {
