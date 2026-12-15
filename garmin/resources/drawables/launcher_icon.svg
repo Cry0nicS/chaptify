@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <!-- The site mark (public/favicon.svg) with the clip path flattened into polygons. -->
+  <rect width="32" height="32" rx="7.5" fill="#5b3ae0"/>
+  <path d="M10.4 7.6 L15.2 10.32 L15.2 21.68 L10.4 24.4 Z" fill="#ffffff"/>
+  <path d="M16.8 11.23 L20.7 13.45 L20.7 18.55 L16.8 20.77 Z" fill="#63dcbd"/>
+  <path d="M22.3 14.35 L25.2 16 L22.3 17.65 Z" fill="#ffffff"/>
+</svg>
