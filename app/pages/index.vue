@@ -16,6 +16,7 @@ const {
     email,
     outputFormat,
     splitWithoutChapters,
+    watchCode,
     workflow,
     pageError,
     visibleProgress,
@@ -152,6 +153,7 @@ const layers = [
                         v-model:email="email"
                         v-model:output-format="outputFormat"
                         v-model:split-without-chapters="splitWithoutChapters"
+                        v-model:watch-code="watchCode"
                         :file="selectedFile"
                         :disabled="workflow.status === 'uploading'"
                         :is-uploading="workflow.status === 'uploading'"

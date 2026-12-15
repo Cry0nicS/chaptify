@@ -130,7 +130,8 @@ export const openDatabase = (storageRoot: string): Database.Database => {
             source_path TEXT NOT NULL,
             download_token_hash TEXT,
             browser_job_access_token_hash TEXT,
-            split_without_chapters INTEGER NOT NULL DEFAULT 0
+            split_without_chapters INTEGER NOT NULL DEFAULT 0,
+            watch_device_id INTEGER
         );
 
         CREATE TABLE IF NOT EXISTS storage_reservations (
@@ -216,6 +217,7 @@ export const openDatabase = (storageRoot: string): Database.Database => {
                 "split_without_chapters",
                 "split_without_chapters INTEGER NOT NULL DEFAULT 0"
             );
+            ensureColumn(database, "jobs", "watch_device_id", "watch_device_id INTEGER");
             ensureColumn(database, "upload_history", "segmented", "segmented INTEGER");
             ensureNullableUploadHistoryEmail(database);
             database
@@ -255,6 +257,7 @@ export const openDatabase = (storageRoot: string): Database.Database => {
         CREATE INDEX IF NOT EXISTS idx_upload_history_uploaded_at
             ON upload_history(uploaded_at);
         CREATE INDEX IF NOT EXISTS idx_watch_link_codes_device ON watch_link_codes(device_id);
+        CREATE INDEX IF NOT EXISTS idx_jobs_watch_device ON jobs(watch_device_id, status);
     `);
         })
         .immediate();

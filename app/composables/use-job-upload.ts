@@ -32,6 +32,8 @@ interface UploadOptions {
     outputFormat: OutputFormat;
     // Split-only field; omit for conversions (the convert endpoint rejects unknown fields).
     splitWithoutChapters?: boolean;
+    // Split-only: the code the watch shows; blank means no watch delivery.
+    watchCode?: string;
     timeoutMs?: number;
 }
 
@@ -130,6 +132,7 @@ export const useJobUpload = (options: UseJobUploadOptions = {}) => {
         email,
         outputFormat,
         splitWithoutChapters,
+        watchCode,
         timeoutMs = 0
     }: UploadOptions): Promise<UploadResult> => {
         if (isUploading.value) {
@@ -151,6 +154,9 @@ export const useJobUpload = (options: UseJobUploadOptions = {}) => {
         formData.append("outputFormat", outputFormat);
         if (splitWithoutChapters !== undefined) {
             formData.append("splitWithoutChapters", splitWithoutChapters ? "true" : "false");
+        }
+        if (watchCode?.trim()) {
+            formData.append("watchCode", watchCode.trim().toUpperCase());
         }
 
         isUploading.value = true;

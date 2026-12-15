@@ -27,7 +27,11 @@ const ERROR_GUIDANCE: Record<PublicProcessingErrorCode, string> = {
     STORAGE_CAPACITY_EXCEEDED:
         "The server does not currently have enough temporary storage to process this audiobook. Try again later.",
     QUEUE_CAPACITY_EXCEEDED:
-        "The service is currently processing the maximum number of audiobooks. Try again later."
+        "The service is currently processing the maximum number of audiobooks. Try again later.",
+    WATCH_CODE_INVALID:
+        "Choose “Add a book” on your watch for a fresh code. Codes work once and expire after 10 minutes.",
+    WATCH_LIBRARY_FULL:
+        "Sync your watch on Wi‑Fi so it collects the books already waiting, then try again."
 };
 
 export const guidanceForErrorCode = (
