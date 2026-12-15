@@ -1,8 +1,8 @@
 import {browserDownloadRequestSchema} from "../../../../shared/utils/schemas";
+import {purgeJob} from "../../../utils/backend/cleanup";
 import {createBackendContext} from "../../../utils/backend/context";
 import {hashBrowserJobAccessToken} from "../../../utils/backend/ids";
 import {checkDownloadRateLimit, getClientIp} from "../../../utils/backend/rate-limits";
-import {cleanupJobFiles} from "../../../utils/backend/storage";
 
 /**
  * Total time allowed to receive the small JSON body. The server-wide `requestTimeout` is disabled
@@ -78,10 +78,7 @@ export default defineEventHandler(async (event) => {
         throw createError({statusCode: 404, statusMessage: "Not found"});
     }
 
-    const now = new Date().toISOString();
-    jobs.markExpired(job.internalId, now);
-    await cleanupJobFiles(config.storageRoot, job.internalId);
-    jobs.releaseStorageReservation(job.internalId, now);
+    await purgeJob(config.storageRoot, jobs, job, new Date().toISOString());
 
     return {status: "deleted"};
 });

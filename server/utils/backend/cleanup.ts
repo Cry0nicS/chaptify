@@ -1,5 +1,5 @@
 import type {BackendConfig} from "./config";
-import type {JobRepository} from "./database";
+import type {JobRecord, JobRepository} from "./database";
 import {readdir, stat} from "node:fs/promises";
 import {join} from "node:path";
 import {ensurePathInside, safeRemoveInside} from "./paths";
@@ -75,6 +75,34 @@ const cleanupOrphanJobDirectories = async (
 };
 
 /**
+ * Purges a job: deletes its files, marks it `expired` (revoking its download tokens and browser
+ * grants), and releases its storage reservation. Shared by the user-triggered delete route and the
+ * cleanup expiry loop.
+ *
+ * Files go first, so a failed removal leaves the job `ready` for the next cleanup pass. Idempotent:
+ * only the call that actually moved the job to `expired` releases the reservation and returns true.
+ * Throws for any path outside the storage root.
+ */
+export const purgeJob = async (
+    storageRoot: string,
+    jobs: JobRepository,
+    job: Pick<JobRecord, "internalId" | "outputPath">,
+    now: string
+): Promise<boolean> => {
+    if (job.outputPath) {
+        await safeRemoveInside(storageRoot, job.outputPath);
+    }
+
+    await cleanupJobFiles(storageRoot, job.internalId);
+    if (!jobs.markExpired(job.internalId, now)) {
+        return false;
+    }
+
+    jobs.releaseStorageReservation(job.internalId, now);
+    return true;
+};
+
+/**
  * Removes expired ready output and failed-job leftovers from shared storage.
  *
  * Expired ready jobs lose their ZIP, job directory, and token hashes. Failed jobs keep their public
@@ -113,13 +141,7 @@ export const runCleanup = async (
 
     for (const job of expiredJobs) {
         try {
-            if (job.outputPath) {
-                await safeRemoveInside(storageRoot, job.outputPath);
-            }
-
-            await cleanupJobFiles(storageRoot, job.internalId);
-            if (jobs.markExpired(job.internalId, now)) {
-                jobs.releaseStorageReservation(job.internalId, now);
+            if (await purgeJob(storageRoot, jobs, job, now)) {
                 jobs.purgeBrowserDownloadGrants(now, grantUsedBefore);
             }
         } catch (error) {
