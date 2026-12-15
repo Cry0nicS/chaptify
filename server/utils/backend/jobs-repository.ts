@@ -1022,6 +1022,13 @@ export const createJobRepository = (database: Database.Database) => {
                 .all(internalId) as WatchChapterRecord[];
         },
 
+        /** Drops link codes that expired unclaimed; a used code stays as the link's record. */
+        deleteExpiredWatchLinkCodes(now: string) {
+            database
+                .prepare("DELETE FROM watch_link_codes WHERE used_at IS NULL AND expires_at <= ?")
+                .run(now);
+        },
+
         deleteWatchChapters(internalId: string) {
             database
                 .prepare("DELETE FROM watch_chapters WHERE job_internal_id = ?")

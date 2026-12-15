@@ -3,6 +3,8 @@ import type {BackendConfig} from "./config";
 import {Buffer} from "node:buffer";
 import {stat} from "node:fs/promises";
 import {join} from "node:path";
+import {purgeJob} from "./cleanup";
+import {createJobRepository} from "./database";
 import {PublicJobError} from "./errors";
 import {createPublicId, createWatchDeviceToken, createWatchLinkCode, hashWatchSecret} from "./ids";
 import {ensurePathInside} from "./paths";
@@ -53,6 +55,18 @@ const WATCH_BOOK_STATUS = {
     expired: "expired"
 } as const;
 
+// A book is acknowledged once the watch has confirmed every one of its files.
+const DELIVERED = `(
+    SELECT COUNT(*) > 0 AND COUNT(c.delivered_at) = COUNT(*)
+    FROM watch_chapters c WHERE c.job_internal_id = j.internal_id
+)`;
+
+type BookRow = {internal_id: string; status: keyof typeof WATCH_BOOK_STATUS; delivered: number};
+
+// Acknowledged wins over the job status: the watch keeps its copy after the server purge.
+const bookStatus = (book: Pick<BookRow, "status" | "delivered">) =>
+    book.delivered ? "delivered" : WATCH_BOOK_STATUS[book.status];
+
 const rowToDevice = (row: {id: number; public_device_id: string}): WatchDevice => ({
     id: row.id,
     deviceId: row.public_device_id
@@ -99,21 +113,35 @@ export const createWatchLibrary = (
         WHERE watch_device_id = ? AND status IN ('queued', 'processing', 'ready')
     `);
 
+    const listPendingBooks = database.prepare(
+        "SELECT internal_id FROM jobs WHERE watch_device_id = ? AND status IN ('queued', 'ready')"
+    );
+
     const listBooks = database.prepare(`
         SELECT j.public_job_id AS id,
             COALESCE(h.embedded_title, h.book_title, j.display_filename) AS title,
             h.author AS author,
             j.status AS status,
+            ${DELIVERED} AS delivered,
             (SELECT COUNT(*) FROM watch_chapters c WHERE c.job_internal_id = j.internal_id) AS files
         FROM jobs j
         LEFT JOIN upload_history h ON h.public_job_id = j.public_job_id
-        WHERE j.watch_device_id = ?
+        WHERE j.watch_device_id = ? AND j.watch_removed_at IS NULL
         ORDER BY j.created_at, j.id
     `);
 
-    const findBook = database.prepare(
-        "SELECT internal_id FROM jobs WHERE public_job_id = ? AND watch_device_id = ?"
+    const findBook = database.prepare(`
+        SELECT j.internal_id, j.status, ${DELIVERED} AS delivered FROM jobs j
+        WHERE j.public_job_id = ? AND j.watch_device_id = ?
+    `);
+    const markRemoved = database.prepare(
+        "UPDATE jobs SET watch_removed_at = COALESCE(watch_removed_at, ?) WHERE internal_id = ?"
     );
+    const markDelivered = database.prepare(`
+        UPDATE watch_chapters SET delivered_at = ?
+        WHERE job_internal_id = ? AND delivered_at IS NULL
+            AND public_chapter_id IN (SELECT value FROM json_each(?))
+    `);
     const listFiles = database.prepare(`
         SELECT public_chapter_id AS id, chapter_index AS i, part_index AS p, title AS t,
             duration_seconds AS d, size_bytes AS b
@@ -129,6 +157,20 @@ export const createWatchLibrary = (
         WHERE c.public_chapter_id = ? AND c.device_id = ? AND j.watch_device_id = c.device_id
             AND j.status = 'ready' AND j.expires_at > ?
     `);
+
+    const jobs = createJobRepository(database);
+
+    /**
+     * Purges a book whose files are still held, through the same path as the user's delete.
+     * shortcut: a book mid-processing is left alone (the worker would recreate its files); it is
+     * purged by the retention window instead. Purge it on completion if removals pile up.
+     */
+    const purgeHeldBook = async (internalId: string, now: Date) => {
+        const job = jobs.findByInternalId(internalId);
+        if (job?.status === "queued" || job?.status === "ready") {
+            await purgeJob(config.storageRoot, jobs, job, now.toISOString());
+        }
+    };
 
     const claimLinkCode = (code: string, now: Date): WatchDevice | null => {
         const timestamp = now.toISOString();
@@ -227,13 +269,14 @@ export const createWatchLibrary = (
                     title: string;
                     author: string | null;
                     status: keyof typeof WATCH_BOOK_STATUS;
+                    delivered: number;
                     files: number;
                 }[]
             ).map((book) => ({
                 id: book.id,
                 t: clip(book.title),
                 a: clip(book.author),
-                s: WATCH_BOOK_STATUS[book.status],
+                s: bookStatus(book),
                 n: book.files
             }));
             const {page: b, next} = paginate(books, page);
@@ -246,7 +289,7 @@ export const createWatchLibrary = (
          * the book is not this device's (a 404, so book ids cannot be probed).
          */
         listChapters(device: WatchDevice, bookId: string, page: number) {
-            const book = findBook.get(bookId, device.id) as {internal_id: string} | undefined;
+            const book = findBook.get(bookId, device.id) as BookRow | undefined;
             if (!book) {
                 return null;
             }
@@ -300,11 +343,57 @@ export const createWatchLibrary = (
         },
 
         /**
-         * "Forget this watch": the token stops working and its unclaimed codes with it. Purging the
-         * device's books arrives with the library itself.
+         * `POST /api/watch/books/:bookId/synced`: records the files the watch confirms it has. Once
+         * every file is delivered the book is purged and stays listed as `delivered`. Idempotent;
+         * null when the book is not this device's.
          */
-        revokeDevice(device: WatchDevice, now = new Date()) {
+        async acknowledgeBook(
+            device: WatchDevice,
+            bookId: string,
+            chapterIds: string[],
+            now = new Date()
+        ) {
+            const book = findBook.get(bookId, device.id) as BookRow | undefined;
+            if (!book) {
+                return null;
+            }
+
+            markDelivered.run(now.toISOString(), book.internal_id, JSON.stringify(chapterIds));
+            const updated = findBook.get(bookId, device.id) as BookRow;
+            if (updated.delivered) {
+                await purgeHeldBook(book.internal_id, now);
+            }
+
+            return {s: bookStatus(updated)};
+        },
+
+        /**
+         * `POST /api/watch/books/:bookId/remove`: drops the book from the library and purges its
+         * files if they are still held. Idempotent; null when the book is not this device's.
+         */
+        async removeBook(device: WatchDevice, bookId: string, now = new Date()) {
+            const book = findBook.get(bookId, device.id) as BookRow | undefined;
+            if (!book) {
+                return null;
+            }
+
+            markRemoved.run(now.toISOString(), book.internal_id);
+            await purgeHeldBook(book.internal_id, now);
+
+            return {status: "removed" as const};
+        },
+
+        /**
+         * "Forget this watch": the token stops working, its unclaimed codes with it, and every
+         * book the watch has not acknowledged is purged.
+         */
+        async revokeDevice(device: WatchDevice, now = new Date()) {
             revokeDeviceStatement.run(now.toISOString(), device.id);
+            for (const {internal_id} of listPendingBooks.all(device.id) as {
+                internal_id: string;
+            }[]) {
+                await purgeHeldBook(internal_id, now);
+            }
         }
     };
 };

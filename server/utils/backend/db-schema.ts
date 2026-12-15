@@ -131,7 +131,8 @@ export const openDatabase = (storageRoot: string): Database.Database => {
             download_token_hash TEXT,
             browser_job_access_token_hash TEXT,
             split_without_chapters INTEGER NOT NULL DEFAULT 0,
-            watch_device_id INTEGER
+            watch_device_id INTEGER,
+            watch_removed_at TEXT
         );
 
         CREATE TABLE IF NOT EXISTS storage_reservations (
@@ -233,6 +234,7 @@ export const openDatabase = (storageRoot: string): Database.Database => {
                 "split_without_chapters INTEGER NOT NULL DEFAULT 0"
             );
             ensureColumn(database, "jobs", "watch_device_id", "watch_device_id INTEGER");
+            ensureColumn(database, "jobs", "watch_removed_at", "watch_removed_at TEXT");
             ensureColumn(database, "upload_history", "segmented", "segmented INTEGER");
             ensureNullableUploadHistoryEmail(database);
             database

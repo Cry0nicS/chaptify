@@ -40,7 +40,7 @@ describe("watch library: devices", () => {
         const {token} = library.registerDevice();
         const other = library.registerDevice();
 
-        library.revokeDevice(library.authenticateDevice(token)!);
+        await library.revokeDevice(library.authenticateDevice(token)!);
 
         expect(library.authenticateDevice(token)).toBeNull();
         expect(library.authenticateDevice(other.token)?.deviceId).toBe(other.deviceId);
@@ -83,7 +83,7 @@ describe("watch library: link codes", () => {
     it("refuses a code whose device was revoked", async () => {
         const {library, device, issued} = await registerAndIssue();
 
-        library.revokeDevice(device, issuedAt);
+        await library.revokeDevice(device, issuedAt);
 
         expect(library.claimLinkCode(issued.code, issuedAt)).toBeNull();
     });
@@ -214,8 +214,11 @@ describe("watch library: reading", () => {
     const now = new Date("2026-12-15T10:00:00.000Z");
     const later = new Date("2026-12-16T10:00:00.000Z").toISOString();
 
+    // The current test's storage root, so ready books point at a real output directory.
+    let root = "";
     const setUp = async (overrides: Partial<BackendConfig> = {}) => {
         const {storageRoot, database, jobs} = await createRepository();
+        root = storageRoot;
         const library = createWatchLibrary(database, {...makeConfig(storageRoot), ...overrides});
         const register = () => library.authenticateDevice(library.registerDevice(now).token, now)!;
 
@@ -263,7 +266,13 @@ describe("watch library: reading", () => {
             }))
         );
         if (status === "ready" || status === "expired") {
-            jobs.markReady(internalId, "/storage/output", null, now.toISOString(), later);
+            jobs.markReady(
+                internalId,
+                join(root, "jobs", internalId, "output"),
+                null,
+                now.toISOString(),
+                later
+            );
         }
         if (status === "failed") {
             jobs.markFailed(internalId, "PROCESSING_FAILED", "x", now.toISOString());
@@ -461,5 +470,65 @@ describe("watch library: reading", () => {
         expect(await library.openChapterAudio(other, theirs!.chapterId, now)).toMatchObject({
             size: expect.any(Number)
         });
+    });
+
+    it("keeps a partly acknowledged book, and purges it once every file is confirmed", async () => {
+        const {storageRoot, jobs, library, device, other} = await setUp();
+        const book = addBook(jobs, device.id, "ready", {files: 2});
+        const [first, second] = await writeFiles(storageRoot, jobs, book);
+
+        expect(await library.acknowledgeBook(other, book, [first!.chapterId], now)).toBeNull();
+        expect(await library.acknowledgeBook(device, book, [first!.chapterId], now)).toEqual({
+            s: "ready"
+        });
+        expect(await library.acknowledgeBook(device, book, [first!.chapterId], now)).toEqual({
+            s: "ready"
+        });
+        expect(await library.openChapterAudio(device, second!.chapterId, now)).not.toBeNull();
+
+        const all = [first!.chapterId, second!.chapterId];
+        expect(await library.acknowledgeBook(device, book, all, now)).toEqual({s: "delivered"});
+        expect(await library.acknowledgeBook(device, book, all, now)).toEqual({s: "delivered"});
+        expect(await library.openChapterAudio(device, second!.chapterId, now)).toBeNull();
+        expect(library.listLibrary(device, 0).b).toMatchObject([{id: book, s: "delivered"}]);
+    });
+
+    it("removes a book from the library, purging its files if still held, idempotently", async () => {
+        const {storageRoot, jobs, library, device, other} = await setUp();
+        const held = addBook(jobs, device.id, "ready", {files: 1});
+        const [file] = await writeFiles(storageRoot, jobs, held);
+        const delivered = addBook(jobs, device.id, "ready", {files: 1});
+        const [deliveredFile] = jobs.listWatchChapters(jobs.findByPublicId(delivered)!.internalId);
+        await library.acknowledgeBook(device, delivered, [deliveredFile!.chapterId], now);
+        const kept = addBook(jobs, device.id, "ready", {files: 1});
+
+        expect(await library.removeBook(other, held, now)).toBeNull();
+        for (const book of [held, held, delivered]) {
+            expect(await library.removeBook(device, book, now)).toEqual({status: "removed"});
+        }
+
+        expect(await library.openChapterAudio(device, file!.chapterId, now)).toBeNull();
+        expect(jobs.findByPublicId(held)?.status).toBe("expired");
+        expect(library.listLibrary(device, 0).b.map((book) => book.id)).toEqual([kept]);
+    });
+
+    it("purges a revoked device's pending books and rejects its token", async () => {
+        const {storageRoot, jobs, library, other} = await setUp();
+        const {token} = library.registerDevice(now);
+        const device = library.authenticateDevice(token, now)!;
+        const ready = addBook(jobs, device.id, "ready", {files: 2});
+        const [file] = await writeFiles(storageRoot, jobs, ready);
+        await library.acknowledgeBook(device, ready, [file!.chapterId], now);
+        const theirs = addBook(jobs, other.id, "ready", {files: 1});
+        // Last: adding a ready book claims the oldest queued one.
+        const queued = addBook(jobs, device.id, "queued");
+
+        await library.revokeDevice(device, now);
+
+        expect(library.authenticateDevice(token, now)).toBeNull();
+        expect(jobs.findByPublicId(ready)?.status).toBe("expired");
+        expect(jobs.findByPublicId(queued)?.status).toBe("expired");
+        expect(jobs.findByPublicId(theirs)?.status).toBe("ready");
+        expect(await library.openChapterAudio(device, file!.chapterId, now)).toBeNull();
     });
 });
