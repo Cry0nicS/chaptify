@@ -49,3 +49,58 @@ function errorMessageNamesTheLikelyCause(logger as Logger) as Boolean {
     Test.assertEqual(Rez.Strings.ErrorServer, WatchApi.errorMessage(500));
     return true;
 }
+
+(:test)
+function parseLibraryPageReadsBooksAndTheNextOffset(logger as Logger) as Boolean {
+    var page =
+        WatchApi.parseLibraryPage(200, {
+            "b" => [
+                {"id" => "job_1", "t" => "Dune", "a" => "Frank Herbert", "s" => "ready", "n" => 12},
+                {"id" => "job_2", "t" => "Emma", "a" => null, "s" => "preparing", "n" => 0}
+            ],
+            "next" => 2
+        }) as WatchApi.Page;
+
+    var books = page[:items] as Array<Dictionary>;
+    Test.assertEqual(2, books.size());
+    Test.assertEqual("job_1", books[0]["id"] as String);
+    Test.assertEqual(12, books[0]["n"] as Number);
+    Test.assertEqual("preparing", books[1]["s"] as String);
+    Test.assertEqual(2, page[:next]);
+    return true;
+}
+
+(:test)
+function parseLibraryPageRejectsFailuresAndMalformedBooks(logger as Logger) as Boolean {
+    var good = {"id" => "job_1", "t" => "Dune", "a" => null, "s" => "ready", "n" => 3};
+
+    Test.assert(WatchApi.parseLibraryPage(401, {"statusCode" => 401}) == null);
+    Test.assert(WatchApi.parseLibraryPage(-104, null) == null);
+    Test.assert(WatchApi.parseLibraryPage(200, "<html>captive portal</html>") == null);
+    Test.assert(WatchApi.parseLibraryPage(200, {"b" => [good], "next" => "2"}) == null);
+    // One bad book fails the whole page: skipping it would delete that book from the watch.
+    var bad = {"b" => [good, {"id" => "job_2"}], "next" => null};
+    Test.assert(WatchApi.parseLibraryPage(200, bad) == null);
+    return true;
+}
+
+(:test)
+function parseChaptersPageReadsTheChapterIdsInOrder(logger as Logger) as Boolean {
+    var page =
+        WatchApi.parseChaptersPage(200, {
+            "c" => [
+                {"id" => "ch_a", "i" => 0, "p" => 0, "t" => "Prologue", "d" => 61, "b" => 977000},
+                {"id" => "ch_b", "i" => 1, "p" => 0, "t" => "One", "d" => 3600, "b" => 57600000}
+            ],
+            "next" => null
+        }) as WatchApi.Page;
+
+    var ids = page[:items] as Array<String>;
+    Test.assertEqual(2, ids.size());
+    Test.assertEqual("ch_a", ids[0]);
+    Test.assertEqual("ch_b", ids[1]);
+    Test.assert(page[:next] == null);
+    Test.assert(WatchApi.parseChaptersPage(200, {"c" => [{"i" => 0}], "next" => null}) == null);
+    Test.assert(WatchApi.parseChaptersPage(404, {"statusCode" => 404}) == null);
+    return true;
+}

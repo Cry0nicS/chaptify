@@ -1,4 +1,5 @@
 import Toybox.Application;
+import Toybox.Communications;
 import Toybox.Lang;
 import Toybox.Media;
 import Toybox.WatchUi;
@@ -16,6 +17,11 @@ class ChaptifyApp extends Application.AudioContentProviderApp {
     // The whole menu lives here; Garmin deprecated the sync configuration view.
     function getPlaybackConfigurationView() as [Views] or [Views, InputDelegates] {
         return MainMenu.create();
+    }
+
+    // AppBase's Communications.SyncDelegate, not the deprecated Media.SyncDelegate.
+    function getSyncDelegate() as Communications.SyncDelegate? {
+        return new SyncDelegate();
     }
 
     // Still required by the base class, so it shows the same menu.

@@ -1,11 +1,9 @@
 import Toybox.Application;
 import Toybox.Lang;
+import Toybox.Media;
 
-// Registers the watch, fetches link codes and forgets the watch. The bearer token is the only
-// thing it stores.
+// Registers the watch, fetches link codes and forgets the watch, which also drops every book.
 class Pairing {
-    private const TOKEN_KEY = "token";
-
     private var _view as StatusView;
     private var _retried as Boolean = false;
 
@@ -15,7 +13,7 @@ class Pairing {
 
     // Registers first when the watch has no token yet, so registration happens once.
     function addBook() as Void {
-        var token = Storage.getValue(TOKEN_KEY) as String?;
+        var token = Storage.getValue(WatchApi.TOKEN_KEY) as String?;
 
         if (token == null) {
             WatchApi.register(method(:onRegistered));
@@ -32,7 +30,7 @@ class Pairing {
             return;
         }
 
-        Storage.setValue(TOKEN_KEY, token);
+        Storage.setValue(WatchApi.TOKEN_KEY, token);
         WatchApi.issueLinkCode(token, method(:onLinkCode));
     }
 
@@ -41,7 +39,7 @@ class Pairing {
         // start over as a fresh device, once.
         if (responseCode == 401 && !_retried) {
             _retried = true;
-            Storage.deleteValue(TOKEN_KEY);
+            Storage.deleteValue(WatchApi.TOKEN_KEY);
             addBook();
             return;
         }
@@ -56,7 +54,7 @@ class Pairing {
     }
 
     function forget() as Void {
-        var token = Storage.getValue(TOKEN_KEY) as String?;
+        var token = Storage.getValue(WatchApi.TOKEN_KEY) as String?;
 
         if (token == null) {
             _view.showMessage(Rez.Strings.Forgotten);
@@ -74,6 +72,7 @@ class Pairing {
         }
 
         Storage.clearValues();
+        Media.resetContentCache();
         _view.showMessage(Rez.Strings.Forgotten);
     }
 }

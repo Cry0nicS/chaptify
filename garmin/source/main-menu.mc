@@ -1,11 +1,13 @@
 import Toybox.Lang;
 import Toybox.WatchUi;
 
-// The playback configuration menu. Later tickets add Books and Sync now here.
+// The playback configuration menu, which holds the whole app.
 module MainMenu {
     function create() as [Views, InputDelegates] {
         var menu = new WatchUi.Menu2({:title => Rez.Strings.AppName});
+        menu.addItem(new WatchUi.MenuItem(Rez.Strings.Books, null, :books, null));
         menu.addItem(new WatchUi.MenuItem(Rez.Strings.AddBook, null, :addBook, null));
+        menu.addItem(new WatchUi.MenuItem(Rez.Strings.SyncNow, null, :sync, null));
         menu.addItem(new WatchUi.MenuItem(Rez.Strings.ForgetWatch, null, :forget, null));
 
         return [menu, new MainMenuDelegate()];
@@ -23,6 +25,36 @@ module MainMenu {
             pairing.forget();
         }
     }
+
+    // Every book in library order, with its status. shortcut: selecting a book does nothing yet;
+    // playback (#38) makes it play or remove the book.
+    function showBooks() as Void {
+        var ids = Library.ids();
+
+        if (ids.size() == 0) {
+            var view = new StatusView();
+            view.showMessage(Rez.Strings.NoBooks);
+            WatchUi.pushView(view, null, WatchUi.SLIDE_LEFT);
+            return;
+        }
+
+        var menu = new WatchUi.Menu2({:title => Rez.Strings.Books});
+
+        for (var i = 0; i < ids.size(); i++) {
+            var record = Library.get(ids[i]);
+
+            if (record != null) {
+                var status = Library.describe(
+                    record["s"] as String,
+                    record["n"] as Number,
+                    Library.held(record).size()
+                );
+                menu.addItem(new WatchUi.MenuItem(record["t"] as String, status, ids[i], null));
+            }
+        }
+
+        WatchUi.pushView(menu, new WatchUi.Menu2InputDelegate(), WatchUi.SLIDE_LEFT);
+    }
 }
 
 class MainMenuDelegate extends WatchUi.Menu2InputDelegate {
@@ -31,8 +63,14 @@ class MainMenuDelegate extends WatchUi.Menu2InputDelegate {
     }
 
     function onSelect(item as MenuItem) as Void {
-        if (item.getId() == :addBook) {
+        var id = item.getId();
+
+        if (id == :books) {
+            MainMenu.showBooks();
+        } else if (id == :addBook) {
             MainMenu.run(:addBook);
+        } else if (id == :sync) {
+            SyncDelegate.request();
         } else {
             WatchUi.pushView(
                 new WatchUi.Confirmation(WatchUi.loadResource(Rez.Strings.ForgetConfirm) as String),
