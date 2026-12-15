@@ -10,7 +10,7 @@ useSeo({
 });
 
 // Bump when the notice content changes.
-const lastUpdated = "21 July 2026";
+const lastUpdated = "15 December 2026";
 
 const shortVersion = [
     {
@@ -25,6 +25,10 @@ const shortVersion = [
     {
         icon: "i-lucide-file-audio",
         text: "Your uploaded audio and its download link are deleted after 12 hours."
+    },
+    {
+        icon: "i-lucide-watch",
+        text: "A book sent to your Garmin watch is deleted from our server as soon as the watch has it, and after 7 days at most."
     },
     {
         icon: "i-lucide-mail-x",
@@ -76,8 +80,22 @@ const processors = [
                             </span>
                             When you split or convert an audiobook, we receive the audio file and
                             the email address you enter. We use them to process the file and to
-                            email you the download link. The legal basis is performing the service
-                            you asked for.
+                            email you the download link, or to tell you a book is ready to sync to
+                            your watch. The legal basis is performing the service you asked for.
+                        </p>
+                        <p>
+                            <span class="text-highlighted font-semibold">
+                                Garmin watch delivery.
+                            </span>
+                            The Chaptify app on a Garmin watch needs no account. On first use the
+                            watch registers itself and receives a random identifier and a secret
+                            token, which stays in the app's storage on the watch. We store only a
+                            hash of that token, plus when the watch registered and last connected.
+                            When you choose "Add a book", the watch shows a short code that works
+                            once and expires after 10 minutes, and we store only its hash. If you
+                            enter that code when you upload, we link the book to that watch, cut it
+                            into MP3 chapter files, and the watch downloads them from our server
+                            when it syncs. The legal basis is performing the service you asked for.
                         </p>
                         <p>
                             <span class="text-highlighted font-semibold">Download links.</span>
@@ -122,10 +140,28 @@ const processors = [
                             if you use the "Delete now" button.
                         </p>
                         <p>
+                            <span class="text-highlighted font-semibold">
+                                Books for your watch.
+                            </span>
+                            The chapter files for a watch are deleted as soon as the watch confirms
+                            it has all of them, and in any case 7 days after the book is ready,
+                            synced or not. Removing the book or choosing "Forget this watch" on the
+                            watch deletes them straight away, unless the book is still being
+                            prepared; then the 7-day limit applies. The copy on your watch stays
+                            until you remove it there. To keep the watch's library in step, we keep
+                            the book's title and its chapter titles and lengths, but no audio.
+                        </p>
+                        <p>
+                            <span class="text-highlighted font-semibold">Your watch.</span>
+                            The watch record holds only the random identifier, the token hash, and
+                            when it registered, last connected, and was forgotten. "Forget this
+                            watch" makes the token permanently unusable.
+                        </p>
+                        <p>
                             <span class="text-highlighted font-semibold">Your email.</span>
-                            We use it only to send you the download link, and delete it as soon as
-                            that email has been sent — or when the download link expires, if we
-                            could not deliver it.
+                            We use it only to send you the download link (or the "ready to sync"
+                            message for a watch book), and delete it as soon as that email has been
+                            sent — or when the download link expires, if we could not deliver it.
                         </p>
                         <p>
                             <span class="text-highlighted font-semibold">Upload record.</span>
@@ -182,6 +218,29 @@ const processors = [
                             information notice rather than a consent banner.
                         </p>
                     </div>
+                </section>
+
+                <section
+                    class="mt-12"
+                    aria-labelledby="privacy-copyright">
+                    <h2
+                        id="privacy-copyright"
+                        class="font-display text-highlighted text-3xl font-bold text-balance sm:text-4xl">
+                        Copyright and takedown
+                    </h2>
+                    <p class="text-toned mt-4">
+                        Chaptify processes only files its users upload, and keeps them briefly: 12
+                        hours for downloads, 7 days at most for watch books. If you believe a file
+                        processed by Chaptify infringes your copyright, send a notice through the
+                        <ULink
+                            to="/contact?topic=copyright"
+                            class="text-primary font-medium">
+                            contact page
+                        </ULink>
+                        with the topic "Copyright or takedown". Name the work, say how you hold the
+                        rights, and give an address for the reply. We delete any matching files
+                        still on our server and reply to you.
+                    </p>
                 </section>
 
                 <section
