@@ -120,6 +120,23 @@ describe("multipart upload field budget", () => {
         expect(blankCode.watchCode).toBeNull();
     });
 
+    it("normalizes a typed watch code and refuses one that no watch could have shown", async () => {
+        const withCode = async (watchCode: string) =>
+            parseUploadFields(
+                await parse([
+                    ["email", "reader@example.test"],
+                    ["watchCode", watchCode]
+                ])
+            );
+
+        expect((await withCode(" abc234 ")).watchCode).toBe("ABC234");
+        for (const code of ["ABC23", "ABC2345", "ABC10O", "ABC 23"]) {
+            await expect(withCode(code)).rejects.toThrow(
+                expect.objectContaining({code: "WATCH_CODE_INVALID"})
+            );
+        }
+    });
+
     it("rejects a request carrying more fields than the client is allowed to send", async () => {
         // A field beyond UPLOAD_FIELD_NAMES exceeds the parser's maxFields budget and is refused,
         // guarding against maxFields being set higher than the sanctioned field list.
