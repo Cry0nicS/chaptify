@@ -62,6 +62,16 @@ describe("production config validation", () => {
         ).not.toThrow();
     });
 
+    it("rejects a watch retention longer than the 7 days the privacy page promises", () => {
+        process.env.NODE_ENV = "production";
+        const config = {...makeConfig("."), siteUrl: "https://chaptify.example"};
+
+        expect(() => validateProductionConfig({...config, watchRetentionHours: 168})).not.toThrow();
+        expect(() => validateProductionConfig({...config, watchRetentionHours: 169})).toThrow(
+            /NUXT_WATCH_RETENTION_HOURS/
+        );
+    });
+
     it("requires Mailgun only when requireMailgun is set (worker)", () => {
         process.env.NODE_ENV = "production";
         const withoutMailgun = {

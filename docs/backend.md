@@ -61,6 +61,9 @@ The storage root must be writable by both API and worker. It is never served sta
 - `POST /api/contact` validates a contact-form submission (name, email, topic, message) and
   forwards it via Mailgun to `NUXT_CONTACT_RECIPIENT` with the sender's address as Reply-To.
   Nothing is persisted; the route is rate limited per IP (`NUXT_CONTACT_RATE_LIMIT` per hour).
+  Topics are `feature`, `bug`, `copyright` and `other`. `copyright` is the takedown channel the
+  privacy page and the Connect IQ store listing point to (`/contact?topic=copyright` preselects it);
+  its email subject is "Chaptify contact: Copyright or takedown".
 - `POST /api/watch/devices` registers a Garmin watch and returns `{deviceId, token}` once. Only the
   token's SHA-256 hash is stored. Rate limited per IP (`NUXT_WATCH_REGISTRATION_RATE_LIMIT` per
   hour).
@@ -85,13 +88,28 @@ The storage root must be writable by both API and worker. It is never served sta
   like `POST /api/jobs/:jobId/delete` (files removed, reservation released, job `expired`) and stays
   listed as `delivered`, so the watch keeps its copy. Idempotent; another watch's book is a `404`.
 - `POST /api/watch/books/:bookId/remove` (bearer) drops the book from the library and purges its
-  files if still held. Idempotent; another watch's book is a `404`.
+  files if still held (a book still processing keeps them until its retention window ends).
+  Idempotent; another watch's book is a `404`.
 
 Watch list pages are cut by size, not item count: each stays under 4 KB (titles and authors are
 clipped to 255 characters). `page` is an offset; pass the previous page's `next` until it is `null`.
 
 Every bearer-authenticated watch route answers a missing, unknown or revoked token with a bare
 `401`.
+
+### Watch devices and link codes
+
+There are no accounts: a watch is its own identity. `watch_devices` holds a public device id, the
+SHA-256 hash of the device token, and `created_at`, `last_seen_at` (bumped on every authenticated
+call) and `revoked_at`. `watch_link_codes` holds each code's hash, its device, `created_at`,
+`expires_at` and `used_at`. A code is claimed atomically with the job insert; the job then carries
+the device in `jobs.watch_device_id`, and `jobs.watch_removed_at` records a removal from the watch
+library. A revoked device's codes cannot be claimed. Device ids, tokens and codes never appear in
+job status responses.
+
+A book's watch status is derived, top rule wins: every file acknowledged → `delivered` (whatever
+the job status, because the watch keeps its copy after the purge); removed → not listed;
+`queued`/`processing` → `preparing`; `ready` → `ready`; `failed` → `failed`; `expired` → `expired`.
 
 The status endpoint never returns download tokens, submitted email addresses, internal paths, or
 provider diagnostics.
@@ -352,6 +370,11 @@ Operational defaults:
 - `NUXT_WATCH_MAX_PENDING_BOOKS=2`
 - `NUXT_WATCH_RETENTION_HOURS=168`
 - `NUXT_WATCH_MAX_PART_SECONDS=3600`
+
+The privacy page promises that a watch book is deleted within 7 days, so production startup
+(`validateProductionConfig`, run by `npm run api:start`, the worker and cleanup) refuses a
+`NUXT_WATCH_RETENTION_HOURS` above 168. The other `NUXT_WATCH_*` values only need to be positive
+integers, which the config schema already enforces in every environment.
 
 Completion emails are sent only to the address submitted with the upload. There is deliberately no
 BCC or operator-copy option: a copy of every completion email would put a plaintext recipient address

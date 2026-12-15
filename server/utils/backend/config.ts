@@ -186,6 +186,11 @@ export const validateProductionConfig = (
         }
     }
 
+    // The privacy page promises that an unsynced watch book is deleted within 7 days.
+    if (config.watchRetentionHours > 168) {
+        problems.push("NUXT_WATCH_RETENTION_HOURS must not exceed 168 (7 days)");
+    }
+
     if (!config.siteUrl) {
         problems.push("NUXT_SITE_URL must be set to the public application origin");
     } else if (/localhost|127\.0\.0\.1|::1/i.test(config.siteUrl)) {
