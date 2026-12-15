@@ -19,7 +19,12 @@ export const MULTIPART_OVERHEAD_BYTES = 1024 * 1024;
  * the allow-list in `parseUploadFields` are both derived from this list, so adding a client field
  * can never silently exceed the field budget again (which formidable reports as a 413).
  */
-export const UPLOAD_FIELD_NAMES = ["email", "outputFormat", "splitWithoutChapters"] as const;
+export const UPLOAD_FIELD_NAMES = [
+    "email",
+    "outputFormat",
+    "splitWithoutChapters",
+    "watchCode"
+] as const;
 
 const fieldsSchema = z.object({
     email: z.string().email().max(320)
@@ -197,6 +202,8 @@ export interface UploadFields {
     email: string;
     outputFormatValues: string[];
     splitWithoutChapters: boolean;
+    /** The code a watch displayed, or null when the upload is not watch-bound. */
+    watchCode: string | null;
 }
 
 export interface ConvertFields {
@@ -388,7 +395,7 @@ const singleValues = (raw: string | string[] | undefined): string[] =>
 
 /**
  * Validates that the multipart payload is exactly one audiobook file, one email, and at most one
- * each of the optional `outputFormat`/`splitWithoutChapters` fields — rejecting duplicate fields,
+ * each of the optional `outputFormat`/`splitWithoutChapters`/`watchCode` fields — rejecting duplicate fields,
  * extra fields, or extra files. Returns the singleton values; the caller resolves the output
  * format (which defaults to the detected extension) and validates the file itself.
  */
@@ -397,6 +404,7 @@ export const parseUploadFields = (parsed: ParsedUpload): UploadFields => {
     const {email} = fieldsSchema.parse({email: emailValues[0]});
     const outputFormatValues = singleValues(parsed.fields.outputFormat);
     const splitWithoutChaptersValues = singleValues(parsed.fields.splitWithoutChapters);
+    const watchCodeValues = singleValues(parsed.fields.watchCode);
     const allowedFieldNames = new Set<string>(UPLOAD_FIELD_NAMES);
     const fileValues = parsed.files.file;
     const files = Array.isArray(fileValues) ? fileValues : [fileValues];
@@ -408,6 +416,7 @@ export const parseUploadFields = (parsed: ParsedUpload): UploadFields => {
         emailValues.length !== 1 ||
         outputFormatValues.length > 1 ||
         splitWithoutChaptersValues.length > 1 ||
+        watchCodeValues.length > 1 ||
         Object.keys(parsed.files).length !== 1 ||
         Object.keys(parsed.fields).some((name) => !allowedFieldNames.has(name))
     ) {
@@ -423,7 +432,8 @@ export const parseUploadFields = (parsed: ParsedUpload): UploadFields => {
         email,
         outputFormatValues,
         // Multipart fields arrive as strings; treat only the explicit "true" as opt-in.
-        splitWithoutChapters: splitWithoutChaptersValues[0] === "true"
+        splitWithoutChapters: splitWithoutChaptersValues[0] === "true",
+        watchCode: watchCodeValues[0]?.trim() || null
     };
 };
 

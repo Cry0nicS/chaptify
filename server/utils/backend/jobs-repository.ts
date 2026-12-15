@@ -5,6 +5,7 @@ import type {
     PublicProcessingErrorCode
 } from "../../../shared/utils/types";
 import {serializePublicError} from "./errors";
+import {createPublicId} from "./ids";
 import {createUploadHistoryRepository} from "./upload-history-repository";
 
 /**
@@ -45,6 +46,8 @@ export interface JobRecord {
     downloadTokenHash: string | null;
     browserJobAccessTokenHash: string | null;
     splitWithoutChapters: boolean;
+    /** The linked watch's internal id, or null for an ordinary ZIP job. Never public. */
+    watchDeviceId: number | null;
 }
 
 export interface CreateJobInput {
@@ -60,6 +63,7 @@ export interface CreateJobInput {
     createdAt: string;
     browserJobAccessTokenHash: string;
     splitWithoutChapters: boolean;
+    watchDeviceId?: number | null;
 }
 
 export interface StorageReservationInput {
@@ -118,8 +122,24 @@ const rowToJob = (row: Record<string, unknown>): JobRecord => ({
         row.browser_job_access_token_hash === null
             ? null
             : String(row.browser_job_access_token_hash),
-    splitWithoutChapters: Number(row.split_without_chapters) === 1
+    splitWithoutChapters: Number(row.split_without_chapters) === 1,
+    watchDeviceId: row.watch_device_id == null ? null : Number(row.watch_device_id)
 });
+
+/** One audio file a watch-bound job keeps for its watch. Indexes are 0-based. */
+export interface WatchChapterInput {
+    chapterIndex: number;
+    partIndex: number;
+    title: string;
+    durationSeconds: number;
+    sizeBytes: number;
+    /** Relative to the storage root. */
+    relativePath: string;
+}
+
+export interface WatchChapterRecord extends WatchChapterInput {
+    chapterId: string;
+}
 
 export const createJobRepository = (database: Database.Database) => {
     const history = createUploadHistoryRepository(database);
@@ -145,9 +165,10 @@ export const createJobRepository = (database: Database.Database) => {
                         email_status,
                         source_path,
                         browser_job_access_token_hash,
-                        split_without_chapters
+                        split_without_chapters,
+                        watch_device_id
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, 'pending', ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, 'pending', ?, ?, ?, ?)
                 `
                 )
                 .run(
@@ -162,7 +183,8 @@ export const createJobRepository = (database: Database.Database) => {
                     input.createdAt,
                     input.sourcePath,
                     input.browserJobAccessTokenHash,
-                    input.splitWithoutChapters ? 1 : 0
+                    input.splitWithoutChapters ? 1 : 0,
+                    input.watchDeviceId ?? null
                 );
             history.recordCreated(input);
         },
@@ -319,9 +341,10 @@ export const createJobRepository = (database: Database.Database) => {
                             email_status,
                             source_path,
                             browser_job_access_token_hash,
-                            split_without_chapters
+                            split_without_chapters,
+                            watch_device_id
                         )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, 'pending', ?, ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, 'pending', ?, ?, ?, ?)
                     `
                     )
                     .run(
@@ -336,7 +359,8 @@ export const createJobRepository = (database: Database.Database) => {
                         input.createdAt,
                         input.sourcePath,
                         input.browserJobAccessTokenHash,
-                        input.splitWithoutChapters ? 1 : 0
+                        input.splitWithoutChapters ? 1 : 0,
+                        input.watchDeviceId ?? null
                     );
 
                 return true;
@@ -953,6 +977,57 @@ export const createJobRepository = (database: Database.Database) => {
                 )
                 .get(from, to) as {ticks: number; finishedSplitJobs: number};
         },
+
+        /** Replaces a job's watch file rows, so a reprocessed job never lists a file twice. */
+        recordWatchChapters: database.transaction(
+            (internalId: string, deviceId: number, chapters: WatchChapterInput[]) => {
+                database
+                    .prepare("DELETE FROM watch_chapters WHERE job_internal_id = ?")
+                    .run(internalId);
+                const insert = database.prepare(`
+                    INSERT INTO watch_chapters (
+                        public_chapter_id, job_internal_id, device_id, chapter_index, part_index,
+                        title, duration_seconds, size_bytes, relative_path
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                `);
+                for (const chapter of chapters) {
+                    insert.run(
+                        createPublicId(),
+                        internalId,
+                        deviceId,
+                        chapter.chapterIndex,
+                        chapter.partIndex,
+                        chapter.title,
+                        chapter.durationSeconds,
+                        chapter.sizeBytes,
+                        chapter.relativePath
+                    );
+                }
+            }
+        ),
+
+        /** A job's watch files in playback order. */
+        listWatchChapters(internalId: string): WatchChapterRecord[] {
+            return database
+                .prepare(
+                    `
+                    SELECT public_chapter_id AS chapterId, chapter_index AS chapterIndex,
+                        part_index AS partIndex, title, duration_seconds AS durationSeconds,
+                        size_bytes AS sizeBytes, relative_path AS relativePath
+                    FROM watch_chapters
+                    WHERE job_internal_id = ?
+                    ORDER BY chapter_index, part_index
+                `
+                )
+                .all(internalId) as WatchChapterRecord[];
+        },
+
+        deleteWatchChapters(internalId: string) {
+            database
+                .prepare("DELETE FROM watch_chapters WHERE job_internal_id = ?")
+                .run(internalId);
+        },
+
         recordHistoryInspection: history.recordInspection,
         listUploadHistory: history.list
     };
@@ -970,5 +1045,7 @@ export const toPublicJobStatus = (job: JobRecord) => ({
     completedAt: job.completedAt,
     expiresAt: job.expiresAt,
     emailStatus: job.emailStatus,
-    error: serializePublicError(job.publicErrorCode)
+    error: serializePublicError(job.publicErrorCode),
+    // Only whether a watch is linked; the device itself never leaves the server.
+    watchBound: job.watchDeviceId !== null
 });

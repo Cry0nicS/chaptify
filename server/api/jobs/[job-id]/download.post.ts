@@ -79,7 +79,8 @@ export default defineEventHandler(async (event) => {
         new Date().toISOString()
     );
 
-    if (!job?.outputPath || !job.expiresAt) {
+    // A watch-bound job keeps a folder of files for the watch, not a downloadable artifact.
+    if (!job?.outputPath || !job.expiresAt || job.watchDeviceId !== null) {
         throw createError({statusCode: 404, statusMessage: "Not found"});
     }
 

@@ -32,13 +32,22 @@ The storage root must be writable by both API and worker. It is never served sta
   upload to disk, validates queue and size limits, creates a queued `split` job, and returns `202`.
   When `splitWithoutChapters` is true and the file has no embedded chapters, the worker splits it
   into fixed-length parts (see below) instead of failing.
+  An optional `watchCode` (the code a watch shows) links the job to that watch. The code is claimed
+  in the same transaction that creates the job. An unknown, expired or used code fails with
+  `400 WATCH_CODE_INVALID`; a watch already holding `NUXT_WATCH_MAX_PENDING_BOOKS` queued,
+  processing or ready books fails with `409 WATCH_LIBRARY_FULL`. Both take the normal abort path
+  (partial file deleted, reservation released) and leave the code unclaimed. A watch-bound job is
+  processed into MP3 files for the watch instead of a ZIP (see
+  [Watch-bound jobs](#watch-bound-jobs)).
 - `POST /api/convert` (the conversion flow) accepts multipart form fields `file`, `email`, and a
   required target `outputFormat` (`mp3` or `m4b`, which must differ from the source). It reuses the
   same slot/capacity/reservation/storage machinery as `POST /api/jobs`, creates a queued `convert`
   job, and returns `202`. There is no chapter requirement, so any valid mp3/m4b is accepted.
-- `GET /api/jobs/:jobId` returns safe public status, progress, email status, and public errors.
+- `GET /api/jobs/:jobId` returns safe public status, progress, email status, public errors, and a
+  `watchBound` boolean (nothing else about the watch).
 - `GET /api/download/:token` streams a ready job's artifact (a ZIP for split, a single audio file
-  for convert) while the signed email credential is valid.
+  for convert) while the signed email credential is valid. Watch-bound jobs have no download and
+  answer `404` here and on the browser download route.
 - `POST /api/jobs/:jobId/download` accepts the same-tab browser access credential in the request
   body and streams the ready artifact as an attachment.
 - `POST /api/jobs/:jobId/delete` accepts the same-tab browser access credential and immediately
@@ -184,6 +193,23 @@ deterministic.
 After ZIP creation succeeds, the source file and intermediate chapter files are deleted. The ZIP
 remains available until the configured retention period expires.
 
+### Watch-bound jobs
+
+A split job linked to a watch (`watchCode` on the upload) always produces MP3, whatever
+`outputFormat` says, with the same plan as above (stream copy for MP3 sources, libmp3lame 128 kbps
+otherwise). No file is longer than `NUXT_WATCH_MAX_PART_SECONDS` (default 3600): a longer chapter
+is cut into equal parts titled "<chapter> (part n)". `NUXT_MAX_CHAPTERS` bounds the total number of
+files. Each file is tagged with title, album (book title), artist (author) and track number. The
+`splitWithoutChapters` fallback works the same way.
+
+The files are kept under `jobs/<id>/output/` and no ZIP is built; the source is deleted as usual.
+One `watch_chapters` row per file records its public id, 0-based chapter and part index, title,
+duration, size and storage-relative path. A ready watch-bound job expires after
+`NUXT_WATCH_RETENTION_HOURS` (default 168) instead of `NUXT_JOB_RETENTION_HOURS`. Its completion
+email has the same subject but no download link, and tells the user to sync the watch on Wi-Fi.
+Interrupted-job recovery and processing failures delete the job's `watch_chapters` rows together
+with its partial files.
+
 ### Conversion (`convert` jobs)
 
 A `convert` job (created via `POST /api/convert`) transcodes the whole file to the other format
@@ -301,6 +327,9 @@ Operational defaults:
 - `NUXT_CONTACT_RATE_LIMIT=5`
 - `NUXT_WATCH_REGISTRATION_RATE_LIMIT=10`
 - `NUXT_WATCH_LINK_CODE_RATE_LIMIT=10`
+- `NUXT_WATCH_MAX_PENDING_BOOKS=2`
+- `NUXT_WATCH_RETENTION_HOURS=168`
+- `NUXT_WATCH_MAX_PART_SECONDS=3600`
 
 Completion emails are sent only to the address submitted with the upload. There is deliberately no
 BCC or operator-copy option: a copy of every completion email would put a plaintext recipient address

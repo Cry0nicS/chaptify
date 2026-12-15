@@ -81,6 +81,9 @@ export default defineNuxtConfig({
         contactRateLimit: "5",
         watchRegistrationRateLimit: "10",
         watchLinkCodeRateLimit: "10",
+        watchMaxPendingBooks: "2",
+        watchRetentionHours: "168",
+        watchMaxPartSeconds: "3600",
 
         public: {
             // Cloudflare Web Analytics beacon token (NUXT_PUBLIC_CLOUDFLARE_BEACON_TOKEN). The

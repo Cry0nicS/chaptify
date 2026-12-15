@@ -64,7 +64,13 @@ const runtimeConfigSchema = z.object({
     contactRateLimit: numericEnvSchema(5, 1),
     // Per hour: watch registrations per IP, and link codes per registered watch.
     watchRegistrationRateLimit: numericEnvSchema(10, 1),
-    watchLinkCodeRateLimit: numericEnvSchema(10, 1)
+    watchLinkCodeRateLimit: numericEnvSchema(10, 1),
+    // Watch-bound books one device may hold before it acknowledges them (queued, processing, ready).
+    watchMaxPendingBooks: numericEnvSchema(2, 1),
+    // Watch-bound books: hours an unsynced book is kept, and the longest single file sent to a watch
+    // (Garmin cannot resume a partial download, so a failed file is fetched again in full).
+    watchRetentionHours: numericEnvSchema(168, 1),
+    watchMaxPartSeconds: numericEnvSchema(3_600, 1)
 });
 
 export type BackendConfig = z.infer<typeof runtimeConfigSchema>;

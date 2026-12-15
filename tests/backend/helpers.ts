@@ -73,7 +73,10 @@ export const makeConfig = (storageRoot: string): BackendConfig => ({
     contactRecipient: "operator@example.test",
     contactRateLimit: 5,
     watchRegistrationRateLimit: 10,
-    watchLinkCodeRateLimit: 10
+    watchLinkCodeRateLimit: 10,
+    watchMaxPendingBooks: 2,
+    watchRetentionHours: 168,
+    watchMaxPartSeconds: 3_600
 });
 
 export const createRepository = async () => {

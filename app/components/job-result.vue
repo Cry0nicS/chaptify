@@ -36,9 +36,17 @@ const onGarminInterest = (checked: boolean | "indeterminate") => {
 
 const isConvert = computed(() => props.kind === "convert");
 const artifactNoun = computed(() => (isConvert.value ? "converted file" : "chapter ZIP"));
-const readyDescription = computed(
-    () =>
-        `Your ${artifactNoun.value} is ready. You can download it here in this tab, and the emailed temporary link will continue to work.`
+const readyTitle = computed(() => {
+    if (props.job.watchBound) {
+        return "Ready — it will sync to your watch next time it's on Wi‑Fi";
+    }
+
+    return isConvert.value ? "File converted" : "Audiobook processed";
+});
+const readyDescription = computed(() =>
+    props.job.watchBound
+        ? "Put your watch on Wi‑Fi, or start a sync from Chaptify on the watch, and the chapters download to it."
+        : `Your ${artifactNoun.value} is ready. You can download it here in this tab, and the emailed temporary link will continue to work.`
 );
 const downloadLabel = computed(() => (isConvert.value ? "Download file" : "Download ZIP"));
 const startOverLabel = computed(() =>
@@ -91,13 +99,14 @@ const emailMessage = computed(() => {
                 color="success"
                 variant="soft"
                 icon="i-lucide-circle-check"
-                :title="isConvert ? 'File converted' : 'Audiobook processed'"
+                :title="readyTitle"
                 :description="readyDescription" />
 
             <div
                 v-if="canBrowserDownload"
                 class="flex flex-col gap-3 sm:flex-row">
                 <UButton
+                    v-if="!job.watchBound"
                     type="button"
                     class="action-pill"
                     size="lg"
@@ -121,7 +130,7 @@ const emailMessage = computed(() => {
             </div>
 
             <UCheckbox
-                v-if="!isConvert && canBrowserDownload"
+                v-if="!isConvert && !job.watchBound && canBrowserDownload"
                 :model-value="garminInterest"
                 label="Send to my Garmin over Wi‑Fi (coming soon)"
                 description="This doesn't exist yet. Tick it if you'd use it, so we know whether to build it. Only the tick is counted; nothing about you or your watch is stored."
