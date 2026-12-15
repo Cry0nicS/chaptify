@@ -1,0 +1,4 @@
+project.manifest = manifest.xml
+
+# Production server by default. local.jungle swaps this for the local development server.
+base.excludeAnnotations = local

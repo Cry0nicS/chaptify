@@ -1,0 +1,13 @@
+<strings>
+    <string id="AppName">Chaptify</string>
+    <string id="AddBook">Add a book</string>
+    <string id="ForgetWatch">Forget this watch</string>
+    <string id="ForgetConfirm">Forget this watch?</string>
+    <string id="Working">Contacting\nChaptify...</string>
+    <string id="CodeHint">Enter this code\nwhen you upload</string>
+    <string id="Expires">Expires $1$</string>
+    <string id="Forgotten">Watch forgotten</string>
+    <string id="ErrorOffline">Can't reach Chaptify.\nCheck your phone\nor Wi-Fi.</string>
+    <string id="ErrorBusy">Too many tries.\nTry again later.</string>
+    <string id="ErrorServer">Something went\nwrong. Try again.</string>
+</strings>
