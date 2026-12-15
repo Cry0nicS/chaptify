@@ -295,10 +295,9 @@ export const processJob = async (
                 watchDeviceId === null
                     ? null
                     : splitLongChapters(inspection.chapters, config.watchMaxPartSeconds);
+            // Inspection already held the source chapters to maxChapters. Cutting adds at most
+            // maxAudiobookDurationSeconds / watchMaxPartSeconds files, so parts need no own cap.
             const plan = watchParts ? {...inspection, chapters: watchParts} : inspection;
-            if (plan.chapters.length > config.maxChapters) {
-                throw new PublicJobError("INVALID_CHAPTER_METADATA", "Too many chapters");
-            }
             jobs.updateProgress(job.internalId, 20, 0, plan.chapters.length);
             const chapterPaths = await splitChapters(
                 config.storageRoot,

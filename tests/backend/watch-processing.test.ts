@@ -1,3 +1,4 @@
+import type {BackendConfig} from "../../server/utils/backend/config";
 import {access, copyFile, mkdir, readdir, stat, writeFile} from "node:fs/promises";
 import {join} from "node:path";
 import {afterEach, describe, expect, it, vi} from "vitest";
@@ -61,12 +62,12 @@ const stageSource = async (storageRoot: string) => {
     return sourcePath;
 };
 
-const processWatchJob = async () => {
+const processWatchJob = async (overrides: Partial<BackendConfig> = {}) => {
     const storageRoot = await makeStorageRoot();
     const sourcePath = await stageSource(storageRoot);
     const {jobs, claimed} = await claimWatchJob(storageRoot, sourcePath);
     // The synthetic book has two 2-second chapters; a 1.5-second cap cuts each into two parts.
-    const config = {...makeConfig(storageRoot), watchMaxPartSeconds: 1.5};
+    const config = {...makeConfig(storageRoot), watchMaxPartSeconds: 1.5, ...overrides};
 
     await processJob(config, jobs, claimed);
 
@@ -116,6 +117,13 @@ describe("watch-bound processing", () => {
             keptFiles.map((path) => path.slice(jobDirectory.length + 1)).sort()
         );
         await expect(access(sourcePath)).rejects.toThrow();
+    });
+
+    it("counts chapters, not the parts long chapters are cut into, against the chapter limit", async () => {
+        const {jobs} = await processWatchJob({maxChapters: 2});
+
+        expect(jobs.findByInternalId(INTERNAL_ID)?.status).toBe("ready");
+        expect(jobs.listWatchChapters(INTERNAL_ID)).toHaveLength(4);
     });
 
     it("keeps a ready watch book past the 12-hour window and expires it after the watch window", async () => {

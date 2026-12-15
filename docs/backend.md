@@ -236,8 +236,9 @@ remains available until the configured retention period expires.
 A split job linked to a watch (`watchCode` on the upload) always produces MP3, whatever
 `outputFormat` says, with the same plan as above (stream copy for MP3 sources, libmp3lame 128 kbps
 otherwise). No file is longer than `NUXT_WATCH_MAX_PART_SECONDS` (default 3600): a longer chapter
-is cut into equal parts titled "<chapter> (part n)". `NUXT_MAX_CHAPTERS` bounds the total number of
-files. Each file is tagged with title, album (book title), artist (author) and track number. The
+is cut into equal parts titled "<chapter> (part n)", and an untitled chapter is named "Chapter N"
+after its place in the book. `NUXT_MAX_CHAPTERS` bounds the book's chapters, not the parts they are
+cut into. Each file is tagged with title, album (book title), artist (author) and track number. The
 `splitWithoutChapters` fallback works the same way.
 
 The files are kept under `jobs/<id>/output/` and no ZIP is built; the source is deleted as usual.
