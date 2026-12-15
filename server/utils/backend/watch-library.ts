@@ -173,12 +173,12 @@ export const createWatchLibrary = (
         }
     };
 
-    const claimLinkCode = (code: string, now: Date): WatchDevice | null => {
-        const timestamp = now.toISOString();
+    // `validAt` is when the code must still be unexpired: an upload's start, not its end.
+    const claimLinkCode = (code: string, now: Date, validAt = now): WatchDevice | null => {
         const claimed = claimCode.get(
-            timestamp,
+            now.toISOString(),
             hashWatchSecret(code.trim().toUpperCase()),
-            timestamp
+            validAt.toISOString()
         ) as {device_id: number} | undefined;
 
         if (!claimed) {
@@ -191,20 +191,22 @@ export const createWatchLibrary = (
     };
 
     // A thrown error rolls the claim back, so a refused upload does not burn the code.
-    const claimLinkCodeForUpload = database.transaction((code: string, now: Date) => {
-        const device = claimLinkCode(code, now);
+    const claimLinkCodeForUpload = database.transaction(
+        (code: string, now: Date, uploadStartedAt: Date) => {
+            const device = claimLinkCode(code, now, uploadStartedAt);
 
-        if (!device) {
-            throw new PublicJobError("WATCH_CODE_INVALID");
+            if (!device) {
+                throw new PublicJobError("WATCH_CODE_INVALID");
+            }
+
+            const {count} = countPendingBooks.get(device.id) as {count: number};
+            if (count >= config.watchMaxPendingBooks) {
+                throw new PublicJobError("WATCH_LIBRARY_FULL");
+            }
+
+            return device;
         }
-
-        const {count} = countPendingBooks.get(device.id) as {count: number};
-        if (count >= config.watchMaxPendingBooks) {
-            throw new PublicJobError("WATCH_LIBRARY_FULL");
-        }
-
-        return device;
-    });
+    );
 
     return {
         /** Returns the raw token exactly once; only its hash is stored. */
@@ -250,13 +252,15 @@ export const createWatchLibrary = (
         },
 
         /**
-         * Claims the code an upload carries, for linking the new job to its watch. Throws
-         * `WATCH_CODE_INVALID` for an unusable code and `WATCH_LIBRARY_FULL` when the watch already
-         * holds `watchMaxPendingBooks` unacknowledged books; either way the code stays unclaimed.
-         * Call it in the same transaction as the job insert, so a failed insert un-claims it too.
+         * Claims the code an upload carries, for linking the new job to its watch. The code need
+         * only be unexpired at `uploadStartedAt`, so a large upload outlasting the code's 10 minutes
+         * still links. Throws `WATCH_CODE_INVALID` for an unusable code and `WATCH_LIBRARY_FULL`
+         * when the watch already holds `watchMaxPendingBooks` unacknowledged books; either way the
+         * code stays unclaimed. Call it in the same transaction as the job insert, so a failed
+         * insert un-claims it too.
          */
-        claimLinkCodeForUpload(code: string, now = new Date()): WatchDevice {
-            return claimLinkCodeForUpload(code, now);
+        claimLinkCodeForUpload(code: string, now = new Date(), uploadStartedAt = now): WatchDevice {
+            return claimLinkCodeForUpload(code, now, uploadStartedAt);
         },
 
         /**

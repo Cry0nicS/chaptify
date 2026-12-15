@@ -203,6 +203,28 @@ describe("watch library: linking an upload", () => {
         expect(library.claimLinkCodeForUpload(code, now).id).toBe(device.id);
     });
 
+    it("accepts a code that was valid when a long upload started, however long it took", async () => {
+        const {library, device} = await setUp();
+        const finishedAt = new Date("2026-12-15T11:30:00.000Z");
+        const startedInTime = library.issueLinkCode(device, now).code;
+        const startedLate = library.issueLinkCode(device, now).code;
+
+        expect(
+            library.claimLinkCodeForUpload(
+                startedInTime,
+                finishedAt,
+                new Date("2026-12-15T10:09:00.000Z")
+            ).id
+        ).toBe(device.id);
+        expect(() =>
+            library.claimLinkCodeForUpload(
+                startedLate,
+                finishedAt,
+                new Date("2026-12-15T10:10:00.000Z")
+            )
+        ).toThrow(expect.objectContaining({code: "WATCH_CODE_INVALID"}));
+    });
+
     it("leaves a job created without a code unlinked", async () => {
         const {jobs} = await setUp();
 

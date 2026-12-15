@@ -70,6 +70,7 @@ The storage root must be writable by both API and worker. It is never served sta
   hour).
 - `POST /api/watch/link-codes` (`Authorization: Bearer <token>`) returns `{code, expiresAt}`: six
   characters without look-alikes (no 0/O, 1/I/L), single use, valid for 10 minutes, stored hashed.
+  Expiry is judged when the upload request starts, so a long upload begun in time still links.
   Rate limited per device (`NUXT_WATCH_LINK_CODE_RATE_LIMIT` per hour).
 - `POST /api/watch/devices/revoke` (bearer) revokes the device; its token and unclaimed codes stop
   working, and its unacknowledged queued or ready books are purged. A book still processing is

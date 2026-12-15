@@ -42,6 +42,8 @@ import {
  * browser job-access token, while only the token hash is stored.
  */
 export default defineEventHandler(async (event) => {
+    // A watch code only has to be unexpired when the upload starts, not when it finishes.
+    const startedAt = new Date();
     const {config, database, jobs, watch} = await createBackendContext();
     const clientIp = getClientIp(event, config.trustProxy);
 
@@ -208,7 +210,9 @@ export default defineEventHandler(async (event) => {
         // One transaction: a refused insert un-claims the watch code, and a refused code (thrown as a
         // PublicJobError) creates no job. Either way the catch below runs the usual abort path.
         database.transaction(() => {
-            const watchDeviceId = watchCode ? watch.claimLinkCodeForUpload(watchCode).id : null;
+            const watchDeviceId = watchCode
+                ? watch.claimLinkCodeForUpload(watchCode, new Date(), startedAt).id
+                : null;
             const created = jobs.createJobIfCapacity(
                 {
                     publicJobId,
