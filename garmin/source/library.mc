@@ -64,7 +64,7 @@ module Library {
     // Deletes cached files that no book record holds: files of removed books, and any file whose
     // download finished but was never recorded because the app was stopped in between.
     function prune() as Void {
-        var held = {} as Dictionary<Number, Boolean>;
+        var tracked = {} as Dictionary<Number, Boolean>;
         var ids = ids();
 
         for (var i = 0; i < ids.size(); i++) {
@@ -74,17 +74,25 @@ module Library {
                 var refs = held(record);
 
                 for (var j = 0; j < refs.size(); j++) {
-                    held[refs[j]] = true;
+                    tracked[refs[j]] = true;
                 }
             }
         }
 
+        // Declared non-null, but null when the cache is empty.
+        var iterator =
+            Media.getContentRefIter({:contentType => Media.CONTENT_TYPE_AUDIO}) as
+            Media.ContentRefIterator?;
+
+        if (iterator == null) {
+            return;
+        }
+
         var orphans = [] as Array<Media.ContentRef>;
-        var iterator = Media.getContentRefIter({:contentType => Media.CONTENT_TYPE_AUDIO});
         var ref = iterator.next() as Media.ContentRef?;
 
         while (ref != null) {
-            if (!held.hasKey(ref.getId() as Number)) {
+            if (!tracked.hasKey(ref.getId() as Number)) {
                 orphans.add(ref);
             }
 
