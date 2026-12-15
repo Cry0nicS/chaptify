@@ -186,6 +186,23 @@ describe("watch library: linking an upload", () => {
         expect(library.claimLinkCodeForUpload(code, now).id).toBe(device.id);
     });
 
+    it("frees a slot when a book is removed from the watch while still processing", async () => {
+        const {jobs, library, device} = await setUp();
+        const books = [0, 1].map(() =>
+            createJob(
+                jobs,
+                library.claimLinkCodeForUpload(library.issueLinkCode(device, now).code, now).id
+            )
+        );
+        jobs.claimQueuedJob(now.toISOString());
+
+        await library.removeBook(device, books[0]!.publicJobId, now);
+
+        expect(jobs.findByPublicId(books[0]!.publicJobId)?.status).toBe("processing");
+        const {code} = library.issueLinkCode(device, now);
+        expect(library.claimLinkCodeForUpload(code, now).id).toBe(device.id);
+    });
+
     it("leaves a job created without a code unlinked", async () => {
         const {jobs} = await setUp();
 

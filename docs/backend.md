@@ -35,7 +35,7 @@ The storage root must be writable by both API and worker. It is never served sta
   An optional `watchCode` (the code a watch shows) links the job to that watch. The code is claimed
   in the same transaction that creates the job. An unknown, expired or used code fails with
   `400 WATCH_CODE_INVALID`; a watch already holding `NUXT_WATCH_MAX_PENDING_BOOKS` queued,
-  processing or ready books fails with `409 WATCH_LIBRARY_FULL`. Both take the normal abort path
+  processing or ready books it has not removed fails with `409 WATCH_LIBRARY_FULL`. Both take the normal abort path
   (partial file deleted, reservation released) and leave the code unclaimed. A watch-bound job is
   processed into MP3 files for the watch instead of a ZIP (see
   [Watch-bound jobs](#watch-bound-jobs)).

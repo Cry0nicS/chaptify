@@ -107,10 +107,11 @@ export const createWatchLibrary = (
     const getDeviceById = database.prepare(
         "SELECT id, public_device_id FROM watch_devices WHERE id = ?"
     );
-    // Books the watch has not acknowledged yet; acknowledging purges a book to 'expired'.
+    // Books the watch still expects; acknowledging purges a book to 'expired', removing hides it.
     const countPendingBooks = database.prepare(`
         SELECT COUNT(*) AS count FROM jobs
         WHERE watch_device_id = ? AND status IN ('queued', 'processing', 'ready')
+            AND watch_removed_at IS NULL
     `);
 
     const listPendingBooks = database.prepare(
