@@ -69,6 +69,19 @@ The storage root must be writable by both API and worker. It is never served sta
   Rate limited per device (`NUXT_WATCH_LINK_CODE_RATE_LIMIT` per hour).
 - `POST /api/watch/devices/revoke` (bearer) revokes the device; its token and unclaimed codes stop
   working.
+- `GET /api/watch/library?page=` (bearer) returns `{b: [{id, t, a, s, n}], next}`: the books linked
+  to this watch (public job id, title, author or null, status, file count). `s` is `preparing`
+  (queued or processing), `ready`, `failed` or `expired`.
+- `GET /api/watch/books/:bookId/chapters?page=` (bearer) returns `{c: [{id, i, p, t, d, b}], next}`:
+  the book's files in playback order (chapter id, 0-based chapter and part index, title, seconds,
+  bytes). Another watch's book is a `404`.
+- `GET /api/watch/chapters/:chapterId/audio` (bearer) streams the file as `audio/mpeg` with its exact
+  `Content-Length`, as often as asked while the book is `ready`; otherwise, or for another watch's
+  file, a `404`. Limited per watch (`NUXT_WATCH_AUDIO_RATE_LIMIT` files per hour, `429` beyond),
+  not by the per-IP download limit.
+
+Watch list pages are cut by size, not item count: each stays under 4 KB (titles and authors are
+clipped to 255 characters). `page` is an offset; pass the previous page's `next` until it is `null`.
 
 Every bearer-authenticated watch route answers a missing, unknown or revoked token with a bare
 `401`.
@@ -327,6 +340,7 @@ Operational defaults:
 - `NUXT_CONTACT_RATE_LIMIT=5`
 - `NUXT_WATCH_REGISTRATION_RATE_LIMIT=10`
 - `NUXT_WATCH_LINK_CODE_RATE_LIMIT=10`
+- `NUXT_WATCH_AUDIO_RATE_LIMIT=1000`
 - `NUXT_WATCH_MAX_PENDING_BOOKS=2`
 - `NUXT_WATCH_RETENTION_HOURS=168`
 - `NUXT_WATCH_MAX_PART_SECONDS=3600`

@@ -29,6 +29,7 @@ const downloadCounters = new Map<string, WindowCounter>();
 const contactCounters = new Map<string, WindowCounter>();
 const watchRegistrationCounters = new Map<string, WindowCounter>();
 const watchLinkCodeCounters = new Map<string, WindowCounter>();
+const watchAudioCounters = new Map<string, WindowCounter>();
 const lastSweepAt = new WeakMap<Map<string, WindowCounter>, number>();
 
 let activeUploads = 0;
@@ -382,6 +383,12 @@ export const checkWatchLinkCodeRateLimit = (
     windowMs: number
 ): boolean => incrementWindow(watchLinkCodeCounters, deviceId, limit, windowMs);
 
+export const checkWatchAudioRateLimit = (
+    deviceId: string,
+    limit: number,
+    windowMs: number
+): boolean => incrementWindow(watchAudioCounters, deviceId, limit, windowMs);
+
 export const resetRateLimitsForTests = () => {
     uploadCounters.clear();
     jobCounters.clear();
@@ -389,5 +396,6 @@ export const resetRateLimitsForTests = () => {
     contactCounters.clear();
     watchRegistrationCounters.clear();
     watchLinkCodeCounters.clear();
+    watchAudioCounters.clear();
     activeUploads = 0;
 };

@@ -1,7 +1,12 @@
 import type Database from "better-sqlite3";
 import type {BackendConfig} from "./config";
+import {Buffer} from "node:buffer";
+import {stat} from "node:fs/promises";
+import {join} from "node:path";
 import {PublicJobError} from "./errors";
 import {createPublicId, createWatchDeviceToken, createWatchLinkCode, hashWatchSecret} from "./ids";
+import {ensurePathInside} from "./paths";
+import {checkWatchAudioRateLimit} from "./rate-limits";
 
 export const WATCH_LINK_CODE_LIFETIME_MS = 10 * 60 * 1000;
 
@@ -10,6 +15,43 @@ export interface WatchDevice {
     id: number;
     deviceId: string;
 }
+
+/**
+ * Budget for one serialized page. Watches fail with "response too large" around a few KB
+ * (research note, section 8), so pages are cut by bytes, not by item count.
+ */
+export const WATCH_PAGE_BUDGET_BYTES = 3_500;
+// Bounds one item, so even a single item with multi-byte text fits a page.
+const MAX_TEXT_CHARACTERS = 255;
+
+const clip = (text: string | null) =>
+    text === null ? null : Array.from(text).slice(0, MAX_TEXT_CHARACTERS).join("");
+
+/**
+ * Cuts `items` into a page starting at offset `start`. `next` is the offset to request next, or
+ * null on the last page.
+ */
+const paginate = <T>(items: T[], start: number) => {
+    const page: T[] = [];
+    let bytes = 0;
+    for (let index = Math.max(0, start); index < items.length; index += 1) {
+        bytes += Buffer.byteLength(JSON.stringify(items[index])) + 1;
+        if (bytes > WATCH_PAGE_BUDGET_BYTES && page.length > 0) {
+            return {page, next: index};
+        }
+        page.push(items[index]!);
+    }
+
+    return {page, next: null};
+};
+
+const WATCH_BOOK_STATUS = {
+    queued: "preparing",
+    processing: "preparing",
+    ready: "ready",
+    failed: "failed",
+    expired: "expired"
+} as const;
 
 const rowToDevice = (row: {id: number; public_device_id: string}): WatchDevice => ({
     id: row.id,
@@ -23,7 +65,7 @@ const rowToDevice = (row: {id: number; public_device_id: string}): WatchDevice =
  */
 export const createWatchLibrary = (
     database: Database.Database,
-    config: Pick<BackendConfig, "watchMaxPendingBooks">
+    config: Pick<BackendConfig, "storageRoot" | "watchMaxPendingBooks" | "watchAudioRateLimit">
 ) => {
     const insertDevice = database.prepare(
         "INSERT INTO watch_devices (public_device_id, token_hash, created_at) VALUES (?, ?, ?)"
@@ -55,6 +97,37 @@ export const createWatchLibrary = (
     const countPendingBooks = database.prepare(`
         SELECT COUNT(*) AS count FROM jobs
         WHERE watch_device_id = ? AND status IN ('queued', 'processing', 'ready')
+    `);
+
+    const listBooks = database.prepare(`
+        SELECT j.public_job_id AS id,
+            COALESCE(h.embedded_title, h.book_title, j.display_filename) AS title,
+            h.author AS author,
+            j.status AS status,
+            (SELECT COUNT(*) FROM watch_chapters c WHERE c.job_internal_id = j.internal_id) AS files
+        FROM jobs j
+        LEFT JOIN upload_history h ON h.public_job_id = j.public_job_id
+        WHERE j.watch_device_id = ?
+        ORDER BY j.created_at, j.id
+    `);
+
+    const findBook = database.prepare(
+        "SELECT internal_id FROM jobs WHERE public_job_id = ? AND watch_device_id = ?"
+    );
+    const listFiles = database.prepare(`
+        SELECT public_chapter_id AS id, chapter_index AS i, part_index AS p, title AS t,
+            duration_seconds AS d, size_bytes AS b
+        FROM watch_chapters
+        WHERE job_internal_id = ?
+        ORDER BY chapter_index, part_index
+    `);
+
+    // Only while the book's files are held: a ready, unexpired job.
+    const findHeldFile = database.prepare(`
+        SELECT c.relative_path FROM watch_chapters c
+        JOIN jobs j ON j.internal_id = c.job_internal_id
+        WHERE c.public_chapter_id = ? AND c.device_id = ? AND j.watch_device_id = c.device_id
+            AND j.status = 'ready' AND j.expires_at > ?
     `);
 
     const claimLinkCode = (code: string, now: Date): WatchDevice | null => {
@@ -141,6 +214,89 @@ export const createWatchLibrary = (
          */
         claimLinkCodeForUpload(code: string, now = new Date()): WatchDevice {
             return claimLinkCodeForUpload(code, now);
+        },
+
+        /**
+         * `GET /api/watch/library`: the device's books, `page` being the offset a previous page
+         * returned as `next`.
+         */
+        listLibrary(device: WatchDevice, page: number) {
+            const books = (
+                listBooks.all(device.id) as {
+                    id: string;
+                    title: string;
+                    author: string | null;
+                    status: keyof typeof WATCH_BOOK_STATUS;
+                    files: number;
+                }[]
+            ).map((book) => ({
+                id: book.id,
+                t: clip(book.title),
+                a: clip(book.author),
+                s: WATCH_BOOK_STATUS[book.status],
+                n: book.files
+            }));
+            const {page: b, next} = paginate(books, page);
+
+            return {b, next};
+        },
+
+        /**
+         * `GET /api/watch/books/:bookId/chapters`: one book's files in playback order, or null when
+         * the book is not this device's (a 404, so book ids cannot be probed).
+         */
+        listChapters(device: WatchDevice, bookId: string, page: number) {
+            const book = findBook.get(bookId, device.id) as {internal_id: string} | undefined;
+            if (!book) {
+                return null;
+            }
+
+            const files = (
+                listFiles.all(book.internal_id) as {
+                    id: string;
+                    i: number;
+                    p: number;
+                    t: string;
+                    d: number;
+                    b: number;
+                }[]
+            ).map((file) => ({...file, t: clip(file.t)!}));
+            const {page: c, next} = paginate(files, page);
+
+            return {c, next};
+        },
+
+        /**
+         * `GET /api/watch/chapters/:chapterId/audio`: the file to stream and its exact size, null
+         * when it is not this device's or no longer held, or "rate-limited" past the device's
+         * hourly audio limit. Re-fetchable until the book is purged.
+         */
+        async openChapterAudio(device: WatchDevice, chapterId: string, now = new Date()) {
+            if (
+                !checkWatchAudioRateLimit(
+                    device.deviceId,
+                    config.watchAudioRateLimit,
+                    60 * 60 * 1000
+                )
+            ) {
+                return "rate-limited" as const;
+            }
+
+            const file = findHeldFile.get(chapterId, device.id, now.toISOString()) as
+                {relative_path: string} | undefined;
+            if (!file) {
+                return null;
+            }
+
+            const path = ensurePathInside(
+                config.storageRoot,
+                join(config.storageRoot, file.relative_path)
+            );
+            try {
+                return {path, size: (await stat(path)).size};
+            } catch {
+                return null;
+            }
         },
 
         /**

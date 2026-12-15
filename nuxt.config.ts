@@ -81,6 +81,7 @@ export default defineNuxtConfig({
         contactRateLimit: "5",
         watchRegistrationRateLimit: "10",
         watchLinkCodeRateLimit: "10",
+        watchAudioRateLimit: "1000",
         watchMaxPendingBooks: "2",
         watchRetentionHours: "168",
         watchMaxPartSeconds: "3600",
