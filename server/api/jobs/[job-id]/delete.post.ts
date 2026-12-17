@@ -1,14 +1,9 @@
 import {browserDownloadRequestSchema} from "../../../../shared/utils/schemas";
 import {purgeJob} from "../../../utils/backend/cleanup";
 import {createBackendContext} from "../../../utils/backend/context";
+import {readSmallJsonBody} from "../../../utils/backend/http";
 import {hashBrowserJobAccessToken} from "../../../utils/backend/ids";
 import {checkDownloadRateLimit, getClientIp} from "../../../utils/backend/rate-limits";
-
-/**
- * Total time allowed to receive the small JSON body. The server-wide `requestTimeout` is disabled
- * for large uploads, so this route bounds its own body phase against a slow-drip client.
- */
-const BODY_READ_TIMEOUT_MS = 10_000;
 
 /**
  * POST /api/jobs/:jobId/delete purges a ready job's artifact immediately, on the user's request.
@@ -32,30 +27,10 @@ export default defineEventHandler(async (event) => {
     }
 
     const jobId = getRouterParam(event, "job-id") || "";
-    const request = event.node.req;
-    const bodyTimer = setTimeout(
-        () => request.destroy(new Error("Delete request body timed out")),
-        BODY_READ_TIMEOUT_MS
+    // An unreadable body fails the schema like any other invalid one.
+    const parsedBody = browserDownloadRequestSchema.safeParse(
+        await readSmallJsonBody(event).catch(() => null)
     );
-    let rawBody: unknown;
-    try {
-        rawBody = await readBody(event);
-    } catch {
-        throw createError({
-            statusCode: 400,
-            statusMessage: "Invalid delete request",
-            data: {
-                error: {
-                    code: "INVALID_BROWSER_ACCESS_TOKEN",
-                    message: "The browser credential is invalid."
-                }
-            }
-        });
-    } finally {
-        clearTimeout(bodyTimer);
-    }
-
-    const parsedBody = browserDownloadRequestSchema.safeParse(rawBody);
     if (!parsedBody.success) {
         throw createError({
             statusCode: 400,

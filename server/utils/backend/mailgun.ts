@@ -78,8 +78,8 @@ export const createMailgunService = (config: BackendConfig) => {
                     ? [
                           "Your audiobook is ready.",
                           "",
-                          "Processing completed successfully. Your chapters are waiting for your watch:",
-                          "sync your watch on Wi-Fi to download them.",
+                          "Processing completed successfully. Your chapters are waiting for your watch.",
+                          'To download them, open Chaptify on your watch and choose "Sync now". The watch must be on Wi-Fi.',
                           "",
                           `If the watch has not synced within ${input.expiresInHours} hours, the files will be deleted automatically.`
                       ].join("\n")
@@ -96,7 +96,8 @@ export const createMailgunService = (config: BackendConfig) => {
                 downloadUrl === null
                     ? [
                           "<p>Your audiobook is ready.</p>",
-                          "<p>Processing completed successfully. Your chapters are waiting for your watch: sync your watch on Wi-Fi to download them.</p>",
+                          "<p>Processing completed successfully. Your chapters are waiting for your watch.</p>",
+                          "<p>To download them, open Chaptify on your watch and choose <strong>Sync now</strong>. The watch must be on Wi-Fi.</p>",
                           `<p>If the watch has not synced within ${input.expiresInHours} hours, the files will be deleted automatically.</p>`
                       ].join("")
                     : [

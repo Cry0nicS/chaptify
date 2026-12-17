@@ -8,6 +8,7 @@ import {hashBrowserJobAccessToken} from "../../server/utils/backend/ids";
 import {createWatchLibrary} from "../../server/utils/backend/watch-library";
 import {processJob, recoverInterruptedJobs} from "../../server/utils/backend/worker";
 import {
+    createChapterlessAudio,
     createSyntheticAudiobook,
     makeConfig,
     makeStorageRoot,
@@ -27,8 +28,15 @@ const HOUR_MS = 60 * 60 * 1000;
 
 const INTERNAL_ID = "watch-job";
 
+type SourceFormat = "mp3" | "m4b";
+
 /** A claimed, watch-bound split job whose upload asked for m4b output. */
-const claimWatchJob = async (storageRoot: string, sourcePath: string) => {
+const claimWatchJob = async (
+    storageRoot: string,
+    sourcePath: string,
+    sourceFormat: SourceFormat = "m4b",
+    splitWithoutChapters = false
+) => {
     const database = openDatabase(storageRoot);
     const jobs = createJobRepository(database);
     const library = createWatchLibrary(database, makeConfig(storageRoot));
@@ -37,26 +45,31 @@ const claimWatchJob = async (storageRoot: string, sourcePath: string) => {
         publicJobId: "watch-public-id",
         internalId: INTERNAL_ID,
         kind: "split",
-        displayFilename: "Book.m4b",
-        sourceFormat: "m4b",
+        displayFilename: `Book.${sourceFormat}`,
+        sourceFormat,
         outputFormat: "m4b",
         fileSize: (await stat(sourcePath)).size,
         email: "reader@example.test",
         sourcePath,
         createdAt: new Date().toISOString(),
         browserJobAccessTokenHash: hashBrowserJobAccessToken("browser-token"),
-        splitWithoutChapters: false,
+        splitWithoutChapters,
         watchDeviceId: device.id
     });
 
     return {jobs, library, device, claimed: jobs.claimQueuedJob(new Date().toISOString())!};
 };
 
-const stageSource = async (storageRoot: string) => {
-    const generated = await createSyntheticAudiobook(storageRoot, "m4b");
+/** Puts a generated source where an upload would: by default the two-chapter synthetic book. */
+const stageSource = async (
+    storageRoot: string,
+    sourceFormat: SourceFormat = "m4b",
+    generate: typeof createSyntheticAudiobook = createSyntheticAudiobook
+) => {
+    const generated = await generate(storageRoot, sourceFormat);
     const sourceDirectory = join(storageRoot, "jobs", INTERNAL_ID, "source");
     await mkdir(sourceDirectory, {recursive: true});
-    const sourcePath = join(sourceDirectory, "source.m4b");
+    const sourcePath = join(sourceDirectory, `source.${sourceFormat}`);
     await copyFile(generated, sourcePath);
 
     return sourcePath;
@@ -85,10 +98,11 @@ describe("watch-bound processing", () => {
         expect(
             rows.map(({chapterIndex, partIndex, title}) => [chapterIndex, partIndex, title])
         ).toEqual([
-            [0, 0, "Intro One (part 1)"],
-            [0, 1, "Intro One (part 2)"],
-            [1, 0, "Second Part (part 1)"],
-            [1, 1, "Second Part (part 2)"]
+            // The titles as embedded in the book, punctuation included: not the file-name form.
+            [0, 0, "Intro/One (part 1)"],
+            [0, 1, "Intro/One (part 2)"],
+            [1, 0, "Second: Part (part 1)"],
+            [1, 1, "Second: Part (part 2)"]
         ]);
 
         const keptFiles: string[] = [];
@@ -117,6 +131,66 @@ describe("watch-bound processing", () => {
             keptFiles.map((path) => path.slice(jobDirectory.length + 1)).sort()
         );
         await expect(access(sourcePath)).rejects.toThrow();
+    });
+
+    it("stream-copies an MP3 source into tagged parts instead of re-encoding it", async () => {
+        const storageRoot = await makeStorageRoot();
+        const sourcePath = await stageSource(storageRoot, "mp3");
+        const {jobs, claimed} = await claimWatchJob(storageRoot, sourcePath, "mp3");
+
+        await processJob({...makeConfig(storageRoot), watchMaxPartSeconds: 1.5}, jobs, claimed);
+
+        expect(jobs.findByInternalId(INTERNAL_ID)?.status).toBe("ready");
+        const rows = jobs.listWatchChapters(INTERNAL_ID);
+        expect(rows).toHaveLength(4);
+        for (const [index, row] of rows.entries()) {
+            const probed = await probeMedia(join(storageRoot, row.relativePath));
+            const format = probed.format as typeof probed.format & {bit_rate?: string};
+
+            expect(probed.streams.map((stream) => stream.codec_name)).toEqual(["mp3"]);
+            // The synthetic source is 64 kbit/s; a re-encode would come out at 128 kbit/s.
+            expect(Number(format.bit_rate)).toBeLessThan(100_000);
+            expect(format.tags).toMatchObject({
+                title: `${index < 2 ? "Intro/One" : "Second: Part"} (part ${(index % 2) + 1})`,
+                album: "Synthetic Book",
+                artist: "Synthetic Author",
+                track: `${index + 1}/4`
+            });
+        }
+    });
+
+    it("sends a chapterless book as fixed-length MP3 parts when the upload asked for that", async () => {
+        const storageRoot = await makeStorageRoot();
+        const sourcePath = await stageSource(storageRoot, "m4b", (root, format) =>
+            createChapterlessAudio(root, format, 5)
+        );
+        const {jobs, claimed} = await claimWatchJob(storageRoot, sourcePath, "m4b", true);
+        // 5 s of audio in 2 s segments: the last second folds into the second part.
+        const config = {
+            ...makeConfig(storageRoot),
+            fallbackSegmentSeconds: 2,
+            minSegmentedDurationSeconds: 4
+        };
+
+        await processJob(config, jobs, claimed);
+
+        expect(jobs.findByInternalId(INTERNAL_ID)?.status).toBe("ready");
+        const rows = jobs.listWatchChapters(INTERNAL_ID);
+        expect(
+            rows.map(({chapterIndex, partIndex, title}) => [chapterIndex, partIndex, title])
+        ).toEqual([
+            [0, 0, "Part 1"],
+            [1, 0, "Part 2"]
+        ]);
+        for (const row of rows) {
+            const probed = await probeMedia(join(storageRoot, row.relativePath));
+
+            expect(probed.streams.map((stream) => stream.codec_name)).toEqual(["mp3"]);
+            expect(probed.format.tags?.title).toBe(row.title);
+        }
+        const onDisk = await readdir(join(storageRoot, "jobs", INTERNAL_ID), {recursive: true});
+        expect(onDisk.filter((entry) => entry.endsWith(".zip"))).toEqual([]);
+        expect(onDisk.filter((entry) => entry.endsWith(".mp3"))).toHaveLength(2);
     });
 
     it("counts chapters, not the parts long chapters are cut into, against the chapter limit", async () => {
@@ -197,9 +271,11 @@ describe("watch-bound processing", () => {
         expect(create).toHaveBeenCalledTimes(1);
         const message = create.mock.calls[0]![1] as {subject: string; text: string; html: string};
         expect(message.subject).toBe("Your Chaptify audiobook is ready");
-        expect(message.text).toContain("sync your watch on Wi-Fi");
-        expect(message.html).toContain("sync your watch on Wi-Fi");
+        // Nothing proves a watch starts a sync by itself, so the email says how to start one.
         for (const body of [message.text, message.html]) {
+            expect(body).toContain("open Chaptify on your watch and choose");
+            expect(body).toContain("Sync now");
+            expect(body).toContain("The watch must be on Wi-Fi");
             expect(body).not.toMatch(/https?:|\/api\/download|href/);
         }
         expect(jobs.findByInternalId(INTERNAL_ID)?.emailStatus).toBe("sent");

@@ -29,6 +29,7 @@ const downloadCounters = new Map<string, WindowCounter>();
 const contactCounters = new Map<string, WindowCounter>();
 const watchRegistrationCounters = new Map<string, WindowCounter>();
 const watchLinkCodeCounters = new Map<string, WindowCounter>();
+const watchCodeCheckCounters = new Map<string, WindowCounter>();
 const watchAudioCounters = new Map<string, WindowCounter>();
 const lastSweepAt = new WeakMap<Map<string, WindowCounter>, number>();
 
@@ -383,6 +384,17 @@ export const checkWatchLinkCodeRateLimit = (
     windowMs: number
 ): boolean => incrementWindow(watchLinkCodeCounters, deviceId, limit, windowMs);
 
+/**
+ * Every check of a watch code counts, right or wrong, so this is also the cap on guessing codes.
+ * shortcut: keyed on the full address, so a client rotating inside one IPv6 /64 gets a new budget
+ * per address; key IPv6 on its /64 prefix once code guessing shows up in the logs.
+ */
+export const checkWatchCodeCheckRateLimit = (
+    ip: string,
+    limit: number,
+    windowMs: number
+): boolean => incrementWindow(watchCodeCheckCounters, ip, limit, windowMs);
+
 export const checkWatchAudioRateLimit = (
     deviceId: string,
     limit: number,
@@ -396,6 +408,7 @@ export const resetRateLimitsForTests = () => {
     contactCounters.clear();
     watchRegistrationCounters.clear();
     watchLinkCodeCounters.clear();
+    watchCodeCheckCounters.clear();
     watchAudioCounters.clear();
     activeUploads = 0;
 };

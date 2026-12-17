@@ -1,10 +1,8 @@
 import {browserDownloadRequestSchema} from "../../../../shared/utils/schemas";
 import {createBackendContext} from "../../../utils/backend/context";
+import {readSmallJsonBody} from "../../../utils/backend/http";
 import {hashBrowserJobAccessToken} from "../../../utils/backend/ids";
 import {checkDownloadRateLimit, getClientIp} from "../../../utils/backend/rate-limits";
-
-/** Bounds the small JSON body read; the server-wide `requestTimeout` is off for large uploads. */
-const BODY_READ_TIMEOUT_MS = 10_000;
 
 /**
  * POST /api/jobs/:jobId/garmin-interest records the "Send to my Garmin (coming soon)" tick, the
@@ -28,21 +26,9 @@ export default defineEventHandler(async (event) => {
     }
 
     const jobId = getRouterParam(event, "job-id") || "";
-    const request = event.node.req;
-    const bodyTimer = setTimeout(
-        () => request.destroy(new Error("Garmin interest request body timed out")),
-        BODY_READ_TIMEOUT_MS
+    const parsedBody = browserDownloadRequestSchema.safeParse(
+        await readSmallJsonBody(event).catch(() => null)
     );
-    let rawBody: unknown;
-    try {
-        rawBody = await readBody(event);
-    } catch {
-        rawBody = null;
-    } finally {
-        clearTimeout(bodyTimer);
-    }
-
-    const parsedBody = browserDownloadRequestSchema.safeParse(rawBody);
     if (!parsedBody.success) {
         throw createError({statusCode: 400, statusMessage: "Invalid request"});
     }

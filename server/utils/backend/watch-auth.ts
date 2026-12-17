@@ -1,6 +1,5 @@
 import type {H3Event} from "h3";
 import type {WatchDevice, WatchLibrary} from "./watch-library";
-import {createError, getHeader, getQuery} from "h3";
 import {z} from "zod";
 
 /**

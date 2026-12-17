@@ -2,8 +2,10 @@ import {afterAll, beforeAll, describe, expect, it, vi} from "vitest";
 
 import {
     checkUploadRateLimit,
+    checkWatchCodeCheckRateLimit,
     describeTrustProxyMode,
-    getClientIp
+    getClientIp,
+    resetRateLimitsForTests
 } from "../../server/utils/backend/rate-limits";
 
 import {registerBackendTestHooks} from "./helpers";
@@ -116,5 +118,17 @@ describe("client IP resolution and rate limiting", () => {
         expect(checkUploadRateLimit("192.0.2.50", 2, 60_000)).toBe(true);
         expect(checkUploadRateLimit("192.0.2.50", 2, 60_000)).toBe(false);
         expect(checkUploadRateLimit("192.0.2.51", 2, 60_000)).toBe(true);
+    });
+
+    it("counts watch code checks per IP, apart from the upload limit", () => {
+        expect(checkWatchCodeCheckRateLimit("192.0.2.60", 2, 60_000)).toBe(true);
+        expect(checkWatchCodeCheckRateLimit("192.0.2.60", 2, 60_000)).toBe(true);
+        expect(checkWatchCodeCheckRateLimit("192.0.2.60", 2, 60_000)).toBe(false);
+        expect(checkWatchCodeCheckRateLimit("192.0.2.61", 2, 60_000)).toBe(true);
+        // Used-up checks do not cost the same address its uploads.
+        expect(checkUploadRateLimit("192.0.2.60", 1, 60_000)).toBe(true);
+
+        resetRateLimitsForTests();
+        expect(checkWatchCodeCheckRateLimit("192.0.2.60", 2, 60_000)).toBe(true);
     });
 });
