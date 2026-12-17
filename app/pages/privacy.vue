@@ -10,7 +10,7 @@ useSeo({
 });
 
 // Bump when the notice content changes.
-const lastUpdated = "15 December 2026";
+const lastUpdated = "17 December 2026";
 
 const shortVersion = [
     {
@@ -95,7 +95,10 @@ const processors = [
                             once and expires after 10 minutes, and we store only its hash. If you
                             enter that code when you upload, we link the book to that watch, cut it
                             into MP3 chapter files, and the watch downloads them from our server
-                            when it syncs. The legal basis is performing the service you asked for.
+                            when it syncs. The watch may not start that sync by itself: when the
+                            book is ready, open Chaptify on the watch and choose "Sync now" while
+                            the watch is on Wi-Fi. The legal basis is performing the service you
+                            asked for.
                         </p>
                         <p>
                             <span class="text-highlighted font-semibold">Download links.</span>
@@ -147,15 +150,37 @@ const processors = [
                             it has all of them, and in any case 7 days after the book is ready,
                             synced or not. Removing the book or choosing "Forget this watch" on the
                             watch deletes them straight away, or as soon as preparing them finishes
-                            if the book is still being prepared. The copy on your watch stays until
-                            you remove it there. To keep the watch's library in step, we keep the
-                            book's title and its chapter titles and lengths, but no audio.
+                            if the book is still being prepared. The "Delete now" button on the
+                            website deletes them too. The copy on your watch stays until you remove
+                            it there.
+                        </p>
+                        <p>
+                            <span class="text-highlighted font-semibold">
+                                Chapter titles for your watch.
+                            </span>
+                            So that the watch can list a book, we keep the book's chapter titles and
+                            lengths, but no audio. We delete them when you remove the book on the
+                            watch, when you choose "Forget this watch", and when the book is deleted
+                            or expires before the watch has all of its files. For a book the watch
+                            has collected, they stay until you remove the book on the watch or
+                            forget the watch.
                         </p>
                         <p>
                             <span class="text-highlighted font-semibold">Your watch.</span>
                             The watch record holds only the random identifier, the token hash, and
-                            when it registered, last connected, and was forgotten. "Forget this
-                            watch" makes the token permanently unusable.
+                            when it registered, last connected, and was forgotten. It stays until
+                            you choose "Forget this watch"; uninstalling the app does not tell our
+                            server. "Forget this watch" makes the token permanently unusable and
+                            deletes the watch's codes and chapter titles at once. The record itself
+                            is deleted within minutes, or, if a book for that watch is still being
+                            prepared, as soon as that has finished. A watch that registered but
+                            never received a book is deleted after 30 days without contact.
+                        </p>
+                        <p>
+                            <span class="text-highlighted font-semibold">Watch codes.</span>
+                            A code stops working after 10 minutes or once it is used. We delete its
+                            hash about two hours later, because an upload that began in time may
+                            still be running, or at once when you choose "Forget this watch".
                         </p>
                         <p>
                             <span class="text-highlighted font-semibold">Your email.</span>
@@ -166,10 +191,13 @@ const processors = [
                         <p>
                             <span class="text-highlighted font-semibold">Upload record.</span>
                             To run and improve Chaptify, we keep only non-identifying service
-                            statistics about each upload — the book title from the filename, plus
-                            technical details like file size and duration. We use them only to
-                            operate the service; we never use them for marketing and never sell
-                            them.
+                            statistics about each upload — the book title from the filename, the
+                            title and author named in the file's tags, plus technical details like
+                            file size and duration. For a book sent to a watch, the record also
+                            notes when you removed it on the watch, and keeps an internal number for
+                            that watch, which points to nothing once the watch record is deleted. We
+                            use them only to operate the service; we never use them for marketing
+                            and never sell them.
                         </p>
                     </div>
                 </section>
@@ -208,7 +236,22 @@ const processors = [
                                     <span class="text-highlighted font-semibold">Active job</span>
                                     remembers the job you are processing so this tab can show its
                                     progress and let you download it, stored in session storage and
-                                    cleared when you close the tab.
+                                    cleared when you close the tab. The split page and the convert
+                                    page each remember their own job.
+                                </span>
+                            </li>
+                            <li class="flex gap-3">
+                                <UIcon
+                                    name="i-lucide-watch"
+                                    class="text-secondary mt-1 size-4 shrink-0" />
+                                <span>
+                                    <span class="text-highlighted font-semibold">
+                                        Garmin interest
+                                    </span>
+                                    remembers the job for which you ticked "Send to my Garmin
+                                    (coming soon)", so the tick is still shown after a reload. It
+                                    exists only while that box is offered, and is stored in session
+                                    storage and cleared when you close the tab.
                                 </span>
                             </li>
                         </ul>
