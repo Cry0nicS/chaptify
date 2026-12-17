@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {useJobWorkflow} from "../composables/use-job-workflow";
+import {queuedNotice, uploadFormCopy} from "../utils/job-copy";
 
 definePageMeta({
     layout: "default"
@@ -17,6 +18,8 @@ const {
     outputFormat,
     splitWithoutChapters,
     watchCode,
+    watchDelivery,
+    garminInterest,
     workflow,
     pageError,
     visibleProgress,
@@ -39,7 +42,7 @@ const {
     onFileRemoved,
     downloadReadyJob,
     deleteReadyJob,
-    recordGarminInterest,
+    setGarminInterest,
     submitUpload,
     startOver
 } = useJobWorkflow();
@@ -50,6 +53,25 @@ const {
  * than the viewport and must stay scrollable.
  */
 const showJobPanel = computed(() => !isRecovering.value && !showUploadForm.value);
+
+// The note under the form follows the delivery: a book for a watch is kept longer than a ZIP.
+const formCopy = computed(() => uploadFormCopy(watchDelivery && Boolean(watchCode.value)));
+const queued = computed(() =>
+    workflow.value.status === "queued" && workflow.value.job
+        ? queuedNotice(workflow.value.job, maskedSubmittedEmail.value)
+        : null
+);
+
+/*
+ * The form is taller than the card that replaces it, and an upload error renders below the form,
+ * so both can land outside the viewport. Focus follows them: the browser scrolls to a focused
+ * element, and the keyboard continues there instead of on <body>.
+ */
+const jobPanel = ref<HTMLElement | null>(null);
+const errorPanel = ref<HTMLElement | null>(null);
+useFocusOn(showJobPanel, jobPanel);
+useFocusOn(deleted, jobPanel);
+useFocusOn(pageError, errorPanel);
 
 const layers = [
     {
@@ -67,7 +89,7 @@ const layers = [
     {
         index: "03",
         title: "Sends one link, then forgets",
-        body: "The link arrives by email and works once you are ready for it. After twelve hours the archive and your upload are gone.",
+        body: `The link arrives by email and works once you are ready for it. After twelve hours the archive and your upload are gone.${watchDelivery ? " A book sent to a Garmin watch is deleted once the watch has it, after seven days at the latest." : ""}`,
         data: "TTL 12 h · no account"
     }
 ];
@@ -154,6 +176,7 @@ const layers = [
                         v-model:output-format="outputFormat"
                         v-model:split-without-chapters="splitWithoutChapters"
                         v-model:watch-code="watchCode"
+                        :watch-delivery="watchDelivery"
                         :file="selectedFile"
                         :disabled="workflow.status === 'uploading'"
                         :is-uploading="workflow.status === 'uploading'"
@@ -171,14 +194,17 @@ const layers = [
                     </div>
 
                     <p class="border-muted text-muted mt-5 border-t pt-4 text-sm">
-                        Your audiobook is processed, then deleted with its archive after 12 hours.
-                        Only upload audiobooks you own or are authorised to process.
+                        {{ formCopy.retention }} Only upload audiobooks you own or are authorised to
+                        process.
                     </p>
                 </div>
 
                 <div
                     v-else
-                    class="flex flex-col gap-4">
+                    ref="jobPanel"
+                    tabindex="-1"
+                    class="flex flex-col gap-4"
+                    aria-live="polite">
                     <template v-if="workflow.status === 'queued'">
                         <JobProgress
                             v-if="workflow.job"
@@ -186,15 +212,12 @@ const layers = [
                             :previous-progress="visibleProgress"
                             :transient-error="transientError" />
                         <UAlert
+                            v-if="queued"
                             color="primary"
                             variant="soft"
                             icon="i-lucide-mail"
-                            title="Link queued for delivery"
-                            :description="
-                                maskedSubmittedEmail
-                                    ? `Sending to ${maskedSubmittedEmail} when the cut finishes.`
-                                    : 'The download link will be sent by email.'
-                            " />
+                            :title="queued.title"
+                            :description="queued.description" />
                     </template>
 
                     <JobProgress
@@ -220,21 +243,27 @@ const layers = [
                         :can-delete="canDelete"
                         :is-deleting="isDeleting"
                         :deleted="deleted"
+                        :watch-delivery="watchDelivery"
+                        :garmin-interest="garminInterest"
                         @download="downloadReadyJob"
                         @delete="deleteReadyJob"
-                        @garmin-interest="recordGarminInterest"
+                        @garmin-interest="setGarminInterest"
                         @start-over="startOver" />
                 </div>
 
-                <UAlert
+                <div
                     v-if="pageError"
-                    class="mt-4"
-                    color="error"
-                    variant="soft"
-                    icon="i-lucide-circle-alert"
-                    :title="pageError.message"
-                    :description="pageError.guidance"
-                    role="alert" />
+                    ref="errorPanel"
+                    tabindex="-1"
+                    class="mt-4">
+                    <UAlert
+                        color="error"
+                        variant="soft"
+                        icon="i-lucide-circle-alert"
+                        :title="pageError.message"
+                        :description="pageError.guidance"
+                        role="alert" />
+                </div>
 
                 <UButton
                     v-if="workflow.status === 'failed' && !workflow.job"

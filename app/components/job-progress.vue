@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type {JobStatusResponse} from "#shared/utils/types";
 import {computed} from "vue";
+import {progressNote} from "../utils/job-copy";
 import {displayProcessingProgress, hasChapterProgress} from "../utils/progress";
 
 const props = withDefaults(
@@ -40,9 +41,7 @@ const statusMessage = computed(() => {
         : "Chaptify is reading embedded chapters and preparing files.";
 });
 
-const downloadLinkLabel = computed(() =>
-    props.kind === "convert" ? "The download link" : "The ZIP download link"
-);
+const leaveNote = computed(() => progressNote(props.job, props.kind));
 </script>
 
 <template>
@@ -79,10 +78,7 @@ const downloadLinkLabel = computed(() =>
             :model-value="displayProgress"
             :max="100" />
 
-        <p class="text-muted text-sm">
-            Once the upload is complete, you may leave this page. {{ downloadLinkLabel }} will be
-            sent by email.
-        </p>
+        <p class="text-muted text-sm">{{ leaveNote }}</p>
         <UAlert
             v-if="transientError"
             color="warning"

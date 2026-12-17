@@ -1,8 +1,16 @@
 <script setup lang="ts">
 import type {JobStatusResponse} from "#shared/utils/types";
-import {computed, ref} from "vue";
+import {computed} from "vue";
 import {guidanceForErrorCode} from "../utils/api-errors";
 import {formatExpiration} from "../utils/date-format";
+import {offersGarminInterest} from "../utils/garmin-interest";
+import {
+    deletedNotice,
+    emailNotice,
+    goneNotice,
+    readyNotice,
+    retentionNote
+} from "../utils/job-copy";
 
 const props = withDefaults(
     defineProps<{
@@ -14,6 +22,9 @@ const props = withDefaults(
         canDelete?: boolean;
         isDeleting?: boolean;
         deleted?: boolean;
+        // Website switch: with watch delivery on, the "coming soon" interest checkbox is gone.
+        watchDelivery?: boolean;
+        garminInterest?: boolean;
     }>(),
     {kind: "split"}
 );
@@ -22,65 +33,33 @@ const emit = defineEmits<{
     download: [];
     startOver: [];
     delete: [];
-    garminInterest: [];
+    garminInterest: [ticked: boolean];
 }>();
 
-// Demand gate (#41): only a tick is reported; unticking is deliberately not tracked.
-const garminInterest = ref(false);
-const onGarminInterest = (checked: boolean | "indeterminate") => {
-    garminInterest.value = checked === true;
-    if (garminInterest.value) {
-        emit("garminInterest");
-    }
-};
-
 const isConvert = computed(() => props.kind === "convert");
-const artifactNoun = computed(() => (isConvert.value ? "converted file" : "chapter ZIP"));
-const readyTitle = computed(() => {
-    if (props.job.watchBound) {
-        return "Ready — it will sync to your watch next time it's on Wi‑Fi";
-    }
-
-    return isConvert.value ? "File converted" : "Audiobook processed";
-});
-const readyDescription = computed(() =>
-    props.job.watchBound
-        ? "Put your watch on Wi‑Fi, or start a sync from Chaptify on the watch, and the chapters download to it."
-        : `Your ${artifactNoun.value} is ready. You can download it here in this tab, and the emailed temporary link will continue to work.`
+const showGarminInterest = computed(() =>
+    offersGarminInterest({
+        watchDelivery: Boolean(props.watchDelivery),
+        kind: props.kind,
+        job: props.job,
+        canBrowserDownload: Boolean(props.canBrowserDownload)
+    })
 );
+const ready = computed(() => readyNotice(props.job, props.kind));
+const email = computed(() => emailNotice(props.job));
+const gone = computed(() => goneNotice(props.job));
+const removed = computed(() => deletedNotice(props.job));
+const retention = computed(() => retentionNote(props.job, formatExpiration(props.job.expiresAt)));
 const downloadLabel = computed(() => (isConvert.value ? "Download file" : "Download ZIP"));
 const startOverLabel = computed(() =>
     isConvert.value ? "Convert another file" : "Process another audiobook"
 );
 
-const expiration = computed(() => formatExpiration(props.job.expiresAt));
 const failedGuidance = computed(() =>
     props.job.error
         ? guidanceForErrorCode(props.job.error.code)
         : "Please start over and try again."
 );
-const emailTitle = computed(() => {
-    if (props.job.emailStatus === "sent") {
-        return "Completion email sent";
-    }
-
-    if (props.job.emailStatus === "failed") {
-        return "Email delivery failed";
-    }
-
-    return "Completion email pending";
-});
-const emailMessage = computed(() => {
-    if (props.job.emailStatus === "sent") {
-        return "The email contains the secure download link.";
-    }
-
-    if (props.job.emailStatus === "failed") {
-        return "The file was processed successfully, but the email could not be delivered. There is no resend option yet; start over with a verified address if you need a new email.";
-    }
-
-    return "The download is ready and the server is still trying to send the email.";
-});
 </script>
 
 <template>
@@ -90,8 +69,8 @@ const emailMessage = computed(() => {
                 color="neutral"
                 variant="soft"
                 icon="i-lucide-trash-2"
-                title="File deleted"
-                description="The file and its download links have been removed from our servers." />
+                :title="removed.title"
+                :description="removed.description" />
         </template>
 
         <template v-else-if="job.status === 'ready'">
@@ -99,8 +78,8 @@ const emailMessage = computed(() => {
                 color="success"
                 variant="soft"
                 icon="i-lucide-circle-check"
-                :title="readyTitle"
-                :description="readyDescription" />
+                :title="ready.title"
+                :description="ready.description" />
 
             <div
                 v-if="canBrowserDownload"
@@ -130,11 +109,18 @@ const emailMessage = computed(() => {
             </div>
 
             <UCheckbox
-                v-if="!isConvert && !job.watchBound && canBrowserDownload"
+                v-if="showGarminInterest"
                 :model-value="garminInterest"
                 label="Send to my Garmin over Wi‑Fi (coming soon)"
-                description="This doesn't exist yet. Tick it if you'd use it, so we know whether to build it. Only the tick is counted; nothing about you or your watch is stored."
-                @update:model-value="onGarminInterest" />
+                aria-describedby="garmin-interest-help"
+                @update:model-value="emit('garminInterest', $event === true)">
+                <template #description>
+                    <span id="garmin-interest-help">
+                        This doesn't exist yet. Tick it if you'd use it, so we know whether to build
+                        it. Only the tick is counted; nothing about you or your watch is stored.
+                    </span>
+                </template>
+            </UCheckbox>
 
             <UAlert
                 v-if="browserDownloadError"
@@ -148,18 +134,10 @@ const emailMessage = computed(() => {
                 :color="job.emailStatus === 'failed' ? 'warning' : 'primary'"
                 variant="soft"
                 :icon="job.emailStatus === 'failed' ? 'i-lucide-mail-x' : 'i-lucide-mail-check'"
-                :title="emailTitle"
-                :description="emailMessage" />
+                :title="email.title"
+                :description="email.description" />
 
-            <p class="text-muted text-sm">
-                <span v-if="expiration">
-                    The download link expires {{ expiration }}. The file will be deleted
-                    automatically.
-                </span>
-                <span v-else>
-                    The file will be deleted automatically after the configured retention period.
-                </span>
-            </p>
+            <p class="text-muted text-sm">{{ retention }}</p>
         </template>
 
         <template v-else-if="job.status === 'failed'">
@@ -176,8 +154,8 @@ const emailMessage = computed(() => {
                 color="neutral"
                 variant="soft"
                 icon="i-lucide-clock"
-                title="Download expired"
-                description="The generated file and email link have expired. Upload again to create a fresh download." />
+                :title="gone.title"
+                :description="gone.description" />
         </template>
 
         <UButton

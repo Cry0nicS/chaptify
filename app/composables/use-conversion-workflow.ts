@@ -57,7 +57,7 @@ export const useConversionWorkflow = () => {
         startPolling,
         stopPolling,
         transientError
-    } = useJobStatus();
+    } = useJobStatus({storageKey: "chaptify.activeConvertJob"});
     const {isDeleting, deleted, deleteError, runDeletion, resetDeletion} = useJobDeletion();
 
     const selectedFileDetails = computed(() => {

@@ -58,6 +58,10 @@ const onNativeFileChange = (event: Event) => {
     if (input.files) {
         handleFiles(input.files);
     }
+
+    // The File objects are kept by the caller. An input that still held the file would fire no
+    // change event when the same file is chosen again after "Start over".
+    input.value = "";
 };
 
 const removeFile = () => {

@@ -7,6 +7,8 @@ interface UseJobStatusOptions {
     maxTransientFailures?: number;
     fetchJobStatus?: (jobId: string, signal: AbortSignal) => Promise<unknown>;
     storage?: Storage;
+    /** Session-storage key of the active job. Each workflow needs its own, or it restores the other's job. */
+    storageKey?: string;
 }
 
 interface ActiveJobCredentials {
@@ -40,6 +42,7 @@ export const useJobStatus = (options: UseJobStatusOptions = {}) => {
     const intervalMs = options.intervalMs ?? 2000;
     const maxTransientFailures = options.maxTransientFailures ?? 5;
     const storage = options.storage || (import.meta.client ? window.sessionStorage : undefined);
+    const storageKey = options.storageKey || ACTIVE_JOB_STORAGE_KEY;
     const fetchJobStatus =
         options.fetchJobStatus ||
         ((jobId: string, signal: AbortSignal) =>
@@ -56,7 +59,7 @@ export const useJobStatus = (options: UseJobStatusOptions = {}) => {
     };
 
     const readActiveJob = (): ActiveJobCredentials | null => {
-        const stored = storage?.getItem(ACTIVE_JOB_STORAGE_KEY);
+        const stored = storage?.getItem(storageKey);
 
         if (!stored) {
             return null;
@@ -82,13 +85,13 @@ export const useJobStatus = (options: UseJobStatusOptions = {}) => {
         const {jobId, jobAccessToken} = credentials;
         activeJobId.value = jobId;
         activeJobAccessToken.value = jobAccessToken;
-        storage?.setItem(ACTIVE_JOB_STORAGE_KEY, JSON.stringify(credentials));
+        storage?.setItem(storageKey, JSON.stringify(credentials));
     };
 
     const clearActiveJob = () => {
         activeJobId.value = null;
         activeJobAccessToken.value = null;
-        storage?.removeItem(ACTIVE_JOB_STORAGE_KEY);
+        storage?.removeItem(storageKey);
     };
 
     const stopPolling = () => {

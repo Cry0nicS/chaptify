@@ -48,6 +48,14 @@ const {
  */
 const showJobPanel = computed(() => !isRecovering.value && !showUploadForm.value);
 
+// Same as on the homepage: focus, and with it the viewport, follows the card that replaced the
+// form and an upload error that renders below it.
+const jobPanel = ref<HTMLElement | null>(null);
+const errorPanel = ref<HTMLElement | null>(null);
+useFocusOn(showJobPanel, jobPanel);
+useFocusOn(deleted, jobPanel);
+useFocusOn(pageError, errorPanel);
+
 // One row of chips: everything the re-encode carries across untouched.
 const preserved = [
     {icon: "i-lucide-bookmark", label: "Chapters kept"},
@@ -180,7 +188,10 @@ const layers = [
 
                 <div
                     v-else
-                    class="flex flex-col gap-4">
+                    ref="jobPanel"
+                    tabindex="-1"
+                    class="flex flex-col gap-4"
+                    aria-live="polite">
                     <template v-if="workflow.status === 'queued'">
                         <JobProgress
                             v-if="workflow.job"
@@ -230,15 +241,19 @@ const layers = [
                         @start-over="startOver" />
                 </div>
 
-                <UAlert
+                <div
                     v-if="pageError"
-                    class="mt-4"
-                    color="error"
-                    variant="soft"
-                    icon="i-lucide-circle-alert"
-                    :title="pageError.message"
-                    :description="pageError.guidance"
-                    role="alert" />
+                    ref="errorPanel"
+                    tabindex="-1"
+                    class="mt-4">
+                    <UAlert
+                        color="error"
+                        variant="soft"
+                        icon="i-lucide-circle-alert"
+                        :title="pageError.message"
+                        :description="pageError.guidance"
+                        role="alert" />
+                </div>
 
                 <UButton
                     v-if="workflow.status === 'failed' && !workflow.job"
