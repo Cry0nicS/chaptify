@@ -8,12 +8,21 @@ import Toybox.WatchUi;
 // {"t" title, "a" author or null, "s" server status, "n" file count, "r" ContentRef ids of the
 // files downloaded so far, in playback order}; "pos:<id>" holds where the book was left
 // ([file index, seconds]), kept apart so saving it doesn't rewrite the file list; "playing" holds
-// the id of the book the player plays.
+// the id of the book the player plays; "awaiting" holds until when (epoch seconds) a book linked
+// with the last code shown can still turn up; "orphans" is set while files wait to be deleted
+// (see prune).
 module Library {
     typedef Record as Dictionary<Storage.KeyType, Storage.ValueType>;
 
     const IDS_KEY = "books";
     const PLAYING_KEY = "playing";
+    const AWAITING_KEY = "awaiting";
+    const ORPHANS_KEY = "orphans";
+    // The status of a book only the watch still knows (see detach); the server never sends it.
+    const LOCAL = "local";
+
+    // The book whose files the player was handed in this run of the app (see prune).
+    var inPlayer as String? = null;
 
     function ids() as Array<String> {
         var ids = Storage.getValue(IDS_KEY);
@@ -33,8 +42,11 @@ module Library {
         return Storage.getValue("pos:" + id) as Playback.Resume?;
     }
 
+    // Nothing for a book without a record: the player can still report on one that was removed.
     function saveResume(id as String, resume as Playback.Resume) as Void {
-        Storage.setValue("pos:" + id, resume as Array<Storage.ValueType>);
+        if (get(id) != null) {
+            Storage.setValue("pos:" + id, resume as Array<Storage.ValueType>);
+        }
     }
 
     // Makes `id` the book the player plays.
@@ -85,39 +97,117 @@ module Library {
         return record["r"] as Array<Number>;
     }
 
-    // Mirrors the server library: listed books get their record (keeping the files already held),
-    // unlisted ones lose theirs, and prune() then deletes the files no record holds. Only call it
+    // Asks for syncs until `until` (epoch seconds): the book linked with the code just shown can
+    // turn up in the library until then.
+    function expect(until as Number) as Void {
+        Storage.setValue(AWAITING_KEY, until);
+    }
+
+    // Whether a sync has something to collect: a link code was shown and its book can still turn
+    // up, or a listed book is pending.
+    function syncNeeded(now as Number) as Boolean {
+        var until = Storage.getValue(AWAITING_KEY);
+
+        if (until instanceof Number && now < until) {
+            return true;
+        }
+
+        var ids = ids();
+
+        for (var i = 0; i < ids.size(); i++) {
+            var record = get(ids[i]);
+
+            if (
+                record != null &&
+                pending(record["s"] as String, record["n"] as Number, held(record).size())
+            ) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // The server no longer knows this watch, so it will list none of its books. The ones with
+    // files stay as local-only records, which mirror() keeps; the rest are dropped.
+    function detach() as Void {
+        var ids = ids();
+        var kept = [] as Array<String>;
+
+        for (var i = 0; i < ids.size(); i++) {
+            var record = get(ids[i]);
+
+            if (record != null && held(record).size() > 0) {
+                record["s"] = LOCAL;
+                save(ids[i], record);
+                kept.add(ids[i]);
+            } else {
+                drop(ids[i]);
+            }
+        }
+
+        Storage.setValue(IDS_KEY, kept as Array<Storage.ValueType>);
+    }
+
+    // Mirrors the server library, then deletes the files no record holds any more. Only call it
     // with a library that was read in full.
     function apply(books as Array<Dictionary>) as Void {
+        mirror(books);
+        prune();
+    }
+
+    // Listed books get their record (keeping the files already held); unlisted ones lose theirs,
+    // except local-only books, which stay after the listed ones.
+    function mirror(books as Array<Dictionary>) as Void {
         var listed = new Array<String>[books.size()];
 
         for (var i = 0; i < books.size(); i++) {
             var book = books[i];
             var id = book["id"] as String;
             var record = get(id);
+
+            // A new book: the code the watch was waiting on has been used.
+            // shortcut: one wait for the newest code, so a second code asked for before the first
+            // book was listed stops being waited on here; track each code if people link in bulk.
+            if (record == null) {
+                Storage.deleteValue(AWAITING_KEY);
+            }
+
+            var files = book["n"] as Number;
+
+            // A purged book is listed with no files. Keeping the count the watch knew lets a book
+            // it holds in full still read "On watch".
+            if (files == 0 && record != null && held(record).size() > 0) {
+                files = record["n"] as Number;
+            }
+
             save(id, {
                 "t" => book["t"] as String,
                 "a" => book["a"] instanceof String ? book["a"] as String : null,
                 "s" => book["s"] as String,
-                "n" => book["n"] as Number,
+                "n" => files,
                 "r" => record == null ? [] as Array<Number> : held(record)
             });
             listed[i] = id;
         }
 
         var gone = removed(ids(), books);
-        Storage.setValue(IDS_KEY, listed as Array<Storage.ValueType>);
 
         for (var i = 0; i < gone.size(); i++) {
-            drop(gone[i]);
+            var record = get(gone[i]);
+
+            if (record != null && LOCAL.equals(record["s"])) {
+                listed.add(gone[i]);
+            } else {
+                drop(gone[i]);
+            }
         }
 
-        prune();
+        Storage.setValue(IDS_KEY, listed as Array<Storage.ValueType>);
     }
 
-    // Deletes cached files that no book record holds: files of removed books, and any file whose
-    // download finished but was never recorded because the app was stopped in between.
-    function prune() as Void {
+    // The ContentRef ids of every file a listed book's record holds.
+    function tracked() as Dictionary<Number, Boolean> {
         var tracked = {} as Dictionary<Number, Boolean>;
         var ids = ids();
 
@@ -133,13 +223,41 @@ module Library {
             }
         }
 
+        return tracked;
+    }
+
+    // Call it when playback starts: the player has let go of the files it had, so a prune that
+    // was left for now can run.
+    function playerLetGo() as Void {
+        inPlayer = null;
+
+        if (Storage.getValue(ORPHANS_KEY) != null) {
+            Storage.deleteValue(ORPHANS_KEY);
+            prune();
+        }
+    }
+
+    // Deletes cached files that no book record holds: files of removed books, and any file whose
+    // download finished but was never recorded because the app was stopped in between. False
+    // when it left that for later, because the book in the player lost its record: deleting the
+    // file that is playing crashes the app, so those files wait until playback starts again.
+    function prune() as Boolean {
+        var playing = inPlayer;
+
+        if (playing != null && get(playing) == null) {
+            Storage.setValue(ORPHANS_KEY, true);
+            return false;
+        }
+
+        var tracked = tracked();
+
         // Declared non-null, but null when the cache is empty.
         var iterator =
             Media.getContentRefIter({:contentType => Media.CONTENT_TYPE_AUDIO}) as
             Media.ContentRefIterator?;
 
         if (iterator == null) {
-            return;
+            return true;
         }
 
         var orphans = [] as Array<Media.ContentRef>;
@@ -156,6 +274,8 @@ module Library {
         for (var i = 0; i < orphans.size(); i++) {
             Media.deleteCachedItem(orphans[i]);
         }
+
+        return true;
     }
 
     // The local book ids the library no longer lists.
@@ -177,9 +297,10 @@ module Library {
         return gone;
     }
 
-    // The ids of a book's files ({id, i chapter index, p part index}) in playback order. An
-    // insertion sort: Array.sort needs API 5 and books hold tens of files, not thousands.
-    function order(chapters as Array<Dictionary>) as Array<String> {
+    // The ids and the sizes of a book's files ({id, i chapter index, p part index, b bytes}) in
+    // playback order. Sizes are in kB, so a library's total fits a Number. An insertion sort:
+    // Array.sort needs API 5 and books hold tens of files, not thousands.
+    function order(chapters as Array<Dictionary>) as [Array<String>, Array<Number>] {
         var sorted = [] as Array<Dictionary>;
 
         for (var i = 0; i < chapters.size(); i++) {
@@ -194,12 +315,14 @@ module Library {
         }
 
         var ids = new Array<String>[sorted.size()];
+        var sizes = new Array<Number>[sorted.size()];
 
         for (var i = 0; i < sorted.size(); i++) {
             ids[i] = sorted[i]["id"] as String;
+            sizes[i] = (sorted[i]["b"] as Number) / 1024 + 1;
         }
 
-        return ids;
+        return [ids, sizes];
     }
 
     function comesBefore(a as Dictionary, b as Dictionary) as Boolean {
@@ -218,6 +341,12 @@ module Library {
         }
 
         return held < files ? :download : :acknowledge;
+    }
+
+    // Whether a listed book still needs a sync: the server is preparing it, or it has files to
+    // fetch or to acknowledge.
+    function pending(status as String, files as Number, held as Number) as Boolean {
+        return status.equals("preparing") || action(status, files, held) != :skip;
     }
 
     // The status line a book shows with on the watch.

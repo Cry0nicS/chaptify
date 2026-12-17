@@ -41,6 +41,7 @@ class ContentIterator extends Media.ContentIterator {
         Media.ContentIterator.initialize();
         var id = Library.playing();
         _id = id;
+        Library.inPlayer = id;
 
         if (id != null) {
             var record = Library.get(id) as Library.Record;
@@ -133,10 +134,17 @@ class ContentIterator extends Media.ContentIterator {
     }
 
     // The file with its own tags (the chapter title), and the book title as the artist, the line
-    // the player shows under the title.
-    private function content(index as Number, seconds as Number) as Media.Content {
+    // the player shows under the title. Null once the file is deleted (its book was removed while
+    // the player still held this iterator): declared non-null, the cache answers null for it.
+    private function content(index as Number, seconds as Number) as Media.Content? {
         var ref = new Media.ContentRef(_refs[index], Media.CONTENT_TYPE_AUDIO);
-        var metadata = Media.getCachedContentObj(ref).getMetadata();
+        var cached = Media.getCachedContentObj(ref) as Media.Content?;
+
+        if (cached == null) {
+            return null;
+        }
+
+        var metadata = cached.getMetadata();
         metadata.artist = _title;
 
         return new Media.ActiveContent(ref, metadata, seconds);

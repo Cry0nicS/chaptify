@@ -36,7 +36,9 @@ case "${1:-}" in
     test)
         device="${2:-vivoactive5}"
         compile "$device" bin/test.prg --unit-test
-        "$sdk/bin/monkeydo" bin/test.prg "$device" -t
+        # monkeydo exits 1 even when every test passes, so the result line decides.
+        "$sdk/bin/monkeydo" bin/test.prg "$device" -t | tee bin/test.log || true
+        grep -q '^PASSED' bin/test.log
         ;;
     *)
         compile "$1" "bin/chaptify-$1.prg"

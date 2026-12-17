@@ -31,7 +31,7 @@ class StatusView extends WatchUi.View {
 
     // The code is shown so a report from a user can be matched to a cause.
     function showError(responseCode as Number) as Void {
-        showMessage(WatchApi.errorMessage(responseCode));
+        showMessage(WatchApi.errorMessage(responseCode, false));
         _text += "\n(" + responseCode + ")";
     }
 

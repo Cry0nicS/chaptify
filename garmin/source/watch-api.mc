@@ -163,9 +163,9 @@ module WatchApi {
         return page;
     }
 
-    // A GET /api/watch/books/:bookId/chapters page: each file's id, chapter index and part index
-    // ({id, i, p}, as Library.order takes them), or null. The rest of each chapter is in the
-    // downloaded file's tags.
+    // A GET /api/watch/books/:bookId/chapters page: each file's id, chapter index, part index and
+    // size in bytes ({id, i, p, b}, as Library.order takes them), or null. The rest of each
+    // chapter is in the downloaded file's tags.
     function parseChaptersPage(responseCode as Number, data as Body) as Page? {
         var page = parsePage(responseCode, data, "c");
 
@@ -182,7 +182,8 @@ module WatchApi {
                 !(chapter instanceof Dictionary) ||
                 !(chapter["id"] instanceof String) ||
                 !(chapter["i"] instanceof Number) ||
-                !(chapter["p"] instanceof Number)
+                !(chapter["p"] instanceof Number) ||
+                !(chapter["b"] instanceof Number)
             ) {
                 return null;
             }
@@ -232,12 +233,33 @@ module WatchApi {
         });
     }
 
-    function errorMessage(responseCode as Number) as ResourceId {
-        if (responseCode < 0) {
-            return Rez.Strings.ErrorOffline;
+    // What to tell the user about a failed request. `oneLine` picks the short form for the system
+    // sync screen, which shows a single line of about 18 characters and draws no line breaks.
+    function errorMessage(responseCode as Number, oneLine as Boolean) as ResourceId {
+        if (responseCode == Communications.STORAGE_FULL) {
+            return oneLine ? Rez.Strings.SyncFull : Rez.Strings.ErrorFull;
         }
 
-        return responseCode == 429 ? Rez.Strings.ErrorBusy : Rez.Strings.ErrorServer;
+        // The server does not know this watch's token (any more).
+        if (responseCode == 401) {
+            return oneLine ? Rez.Strings.SyncUnlinked : Rez.Strings.ErrorUnlinked;
+        }
+
+        if (responseCode == 429) {
+            return oneLine ? Rez.Strings.SyncBusy : Rez.Strings.ErrorBusy;
+        }
+
+        // The watch's own connection codes: no phone link (-1 to -104), a timeout, a dropped
+        // connection. Other negative codes (a response it can't store or read) are not the network.
+        if (
+            (responseCode < 0 && responseCode > -200) ||
+            responseCode == Communications.NETWORK_REQUEST_TIMED_OUT ||
+            responseCode == Communications.REQUEST_CONNECTION_DROPPED
+        ) {
+            return oneLine ? Rez.Strings.SyncOffline : Rez.Strings.ErrorOffline;
+        }
+
+        return oneLine ? Rez.Strings.SyncFailed : Rez.Strings.ErrorServer;
     }
 
     // Local wall-clock time, in the watch's 12 or 24 hour setting.

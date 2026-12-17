@@ -10,13 +10,22 @@
     <string id="Books">Books</string>
     <string id="NoBooks">No books yet.\nAdd one, then sync.</string>
     <string id="SyncNow">Sync now</string>
+    <string id="NothingToSync">Nothing to sync.\nAdd a book first.</string>
     <string id="Syncing">Syncing books</string>
+    <!-- The Sync* messages go on the system sync screen, which shows one line and clips it: on
+         a vivoactive 5 "Watch full (-1000)" fits and "No network (-1004)" loses its last
+         character. Keep them at least this short; the error code follows each. -->
     <string id="SyncStopped">Sync stopped</string>
+    <string id="SyncOffline">Offline</string>
+    <string id="SyncBusy">Try later</string>
+    <string id="SyncFull">Watch full</string>
+    <string id="SyncUnlinked">Not linked</string>
+    <string id="SyncFailed">Failed</string>
     <string id="OnWatch">On watch</string>
     <string id="ReadyToSync">Ready to sync</string>
     <string id="FilesHeld">$1$ of $2$ files</string>
     <string id="Preparing">Preparing</string>
-    <string id="Failed">Failed</string>
+    <string id="Failed">Failed - upload again</string>
     <string id="Expired">Expired</string>
     <string id="Play">Play</string>
     <string id="Remove">Remove</string>
@@ -25,4 +34,6 @@
     <string id="ErrorOffline">Can't reach Chaptify.\nCheck your phone\nor Wi-Fi.</string>
     <string id="ErrorBusy">Too many tries.\nTry again later.</string>
     <string id="ErrorServer">Something went\nwrong. Try again.</string>
+    <string id="ErrorFull">Watch storage is full.\nRemove a book.</string>
+    <string id="ErrorUnlinked">This watch isn't\nlinked. Choose\nAdd a book.</string>
 </strings>

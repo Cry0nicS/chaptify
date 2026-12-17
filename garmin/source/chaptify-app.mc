@@ -9,8 +9,10 @@ class ChaptifyApp extends Application.AudioContentProviderApp {
         AudioContentProviderApp.initialize();
     }
 
-    // Required, or the app crashes.
+    // Required, or the app crashes. The system asks for it when playback starts, so the player
+    // holds no file yet.
     function getContentDelegate(args as PersistableType) as Media.ContentDelegate {
+        Library.playerLetGo();
         return new ContentDelegate();
     }
 

@@ -7,15 +7,27 @@ part of `npm run build`. The spec is issue #29 ("Watch app"); background researc
 What it does today: the playback configuration menu offers
 
 - **Books**: every book in the watch's library with its status (on watch, files downloaded so far,
-  preparing, failed, expired). Picking one offers **Play** (once it has a file on the watch), which
-  makes it the book the player plays and opens the player, and **Remove**, which calls
-  `POST /api/watch/books/:bookId/remove` and then deletes the book's files on the watch. The server
-  stops listing a removed book, so the next sync doesn't bring it back. Remove needs a connection.
+  preparing, "Failed - upload again", expired). Picking one offers **Play** (once it has a file on
+  the watch), which makes it the book the player plays and opens the player, and **Remove**, which
+  calls `POST /api/watch/books/:bookId/remove` and then deletes the book's files on the watch. The
+  server stops listing a removed book, so the next sync doesn't bring it back. Remove needs a
+  connection: only a `200` removes the book, anything else shows an error and keeps it.
 - **Add a book**: registers the watch with `POST /api/watch/devices` the first time, then shows a
-  link code from `POST /api/watch/link-codes`.
-- **Sync now**: starts a Wi-Fi sync (below).
+  link code from `POST /api/watch/link-codes`. From then on the watch asks the system for a sync
+  (below).
+- **Sync now**: starts a Wi-Fi sync (below). On a watch that is not linked it says to add a book
+  first.
 - **Forget this watch**: calls `POST /api/watch/devices/revoke`, then clears app storage and the
   downloaded books.
+
+Removing the book the player plays, or forgetting the watch while a book plays, relaunches the
+player instead of staying on the menu. Deleting the file that is playing crashes the app, so the
+files stay until the player has started again on what is left, and are deleted then.
+
+If the server no longer knows the watch (its database was reset or restored), every request gets a
+`401`. A sync then ends with "Not linked" and changes nothing. **Add a book** registers the watch
+again; the books that have files on the watch are kept as local-only books, which the new, empty
+library does not delete. They play as before, and Remove deletes them without asking the server.
 
 A sync run (`source/sync-delegate.mc`, a `Communications.SyncDelegate`):
 
@@ -23,16 +35,31 @@ A sync run (`source/sync-delegate.mc`, a `Communications.SyncDelegate`):
    watch changes.
 2. Mirrors the library: books no longer listed lose their record, and any cached file no record
    holds is deleted.
-3. For each `ready` book, fetches its chapter ids and downloads the missing files one at a time, in
-   playback order, recording each file as it lands. An interrupted sync resumes after the last
-   recorded file.
-4. Acknowledges each book once every file is held (`POST /api/watch/books/:bookId/synced`), which
+3. For each `ready` book, fetches its chapter list (each file's id, position and size).
+4. Downloads each of those books' missing files one at a time, in playback order, recording each
+   file as it lands. An interrupted sync resumes after the last recorded file.
+5. Acknowledges each book once every file is held (`POST /api/watch/books/:bookId/synced`), which
    lets the server purge it. A failed acknowledgement is retried by the next sync.
 
-Files are ordered by chapter index, then part index, before they download.
+Files are ordered by chapter index, then part index, before they download. Progress is the share of
+the run's bytes that has arrived, not of its files. Books listed as `preparing`, `failed` or
+`expired` are skipped.
 
-Books listed as `preparing`, `failed` or `expired` are skipped. A sync only runs when **Sync now**
-asked for one, so system-started syncs don't repeat with nothing to do.
+When a sync runs. **Sync now** always starts one. The system may also start one on its own (not
+proven on real firmware, so the website tells the user to choose Sync now); it first asks the app
+whether a sync is needed, and the app says yes only while it waits for a book:
+
+- a link code was shown and its book can still turn up: until the code expires plus two hours (the
+  server links an upload that began while the code was valid, and an upload may run for
+  `NUXT_UPLOAD_MAX_SECONDS`), or until a new book appears in the library;
+- a listed book is `preparing`, or is `ready` with files to fetch or to acknowledge.
+
+Otherwise it says no, so system syncs don't repeat for nothing.
+
+A sync that fails or is stopped ends with one short line on the system sync screen, which shows
+about 18 characters: "Offline", "Try later" (429), "Watch full" (-1000), "Not linked" (401) or
+"Failed", each followed by the response code, or "Sync stopped". After a stop, responses that still
+arrive are ignored.
 
 Playback (`source/content-delegate.mc`) plays the chosen book's downloaded files in that order. Next
 and previous move between chapters and stop at the book's first and last file. The player shows the
@@ -50,6 +77,7 @@ switching books loses nothing. A finished book starts over.
 | `source/sync-delegate.mc`    | The Wi-Fi sync run.                                                                       |
 | `source/library.mc`          | The books on the watch: per-book records, mirroring and what a sync does next.            |
 | `source/library-test.mc`     | `(:test)` unit tests for the decisions in `library.mc`.                                   |
+| `source/sync-test.mc`        | `(:test)` unit tests for when a sync is needed, a stopped sync and deleted files.         |
 | `source/playback.mc`         | Where a book is: resume start, next and previous, and saving the spot from player events. |
 | `source/playback-test.mc`    | `(:test)` unit tests for `playback.mc`.                                                   |
 | `source/pairing.mc`          | Register, fetch a link code, remove a book, forget.                                       |
@@ -59,9 +87,10 @@ switching books loses nothing. A finished book starts over.
 | `source/content-delegate.mc` | The content iterator the player plays the chosen book through.                            |
 | `source/config.mc`           | The server base URL, picked at build time.                                                |
 
-`Application.Storage` holds the bearer token, the listed book ids, the chosen book, and per book one
-record (title, author, server status, file count and the ids of the files downloaded so far) and one
-resume spot (file and second). It grows with the number of books, not with use.
+`Application.Storage` holds the bearer token, the listed book ids, the chosen book, until when the
+watch waits for a just-linked book, a flag while files wait to be deleted, and per book one record
+(title, author, server status, file count and the ids of the files downloaded so far) and one resume
+spot (file and second). It grows with the number of books, not with use.
 
 ## Setup
 
@@ -121,7 +150,9 @@ list, not the macOS keychain, so a certificate from a local CA such as mkcert fa
 handshake ("unknown ca"), and the app sees a `404`. To test over HTTPS, use a host with a publicly
 trusted certificate. A real watch always needs HTTPS with a publicly trusted certificate.
 
-Unit tests (`./build.sh test`) run in the same simulator and print `PASSED` or `FAILED` at the end.
+Unit tests (`./build.sh test`) run in the same simulator and print `PASSED` or `FAILED` at the end;
+the command exits 0 only on `PASSED`. Some tests write the simulator's app storage and put back what
+they replace.
 
 ## On a watch
 

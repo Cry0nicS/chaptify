@@ -29,14 +29,18 @@ module MainMenu {
         }
     }
 
+    function showMessage(message as ResourceId) as Void {
+        var view = new StatusView();
+        view.showMessage(message);
+        WatchUi.pushView(view, null, WatchUi.SLIDE_LEFT);
+    }
+
     // Every book in library order, with its status; picking one offers Play and Remove.
     function showBooks() as Void {
         var ids = Library.ids();
 
         if (ids.size() == 0) {
-            var view = new StatusView();
-            view.showMessage(Rez.Strings.NoBooks);
-            WatchUi.pushView(view, null, WatchUi.SLIDE_LEFT);
+            showMessage(Rez.Strings.NoBooks);
             return;
         }
 
@@ -139,7 +143,9 @@ class MainMenuDelegate extends WatchUi.Menu2InputDelegate {
         } else if (id == :addBook) {
             MainMenu.run(:addBook, null);
         } else if (id == :sync) {
-            SyncDelegate.request();
+            if (!SyncDelegate.request()) {
+                MainMenu.showMessage(Rez.Strings.NothingToSync);
+            }
         } else {
             WatchUi.pushView(
                 new WatchUi.Confirmation(WatchUi.loadResource(Rez.Strings.ForgetConfirm) as String),

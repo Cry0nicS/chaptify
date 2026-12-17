@@ -1,6 +1,7 @@
 import Toybox.Lang;
 import Toybox.Test;
 import Toybox.Time;
+import Toybox.WatchUi;
 
 (:test)
 function parseTokenReadsARegistration(logger as Logger) as Boolean {
@@ -42,11 +43,43 @@ function parseLinkCodeRejectsErrorsAndMalformedBodies(logger as Logger) as Boole
 
 (:test)
 function errorMessageNamesTheLikelyCause(logger as Logger) as Boolean {
-    // Negative codes are the watch's own: no phone link, timeouts, no network.
-    Test.assertEqual(Rez.Strings.ErrorOffline, WatchApi.errorMessage(-104));
-    Test.assertEqual(Rez.Strings.ErrorOffline, WatchApi.errorMessage(-300));
-    Test.assertEqual(Rez.Strings.ErrorBusy, WatchApi.errorMessage(429));
-    Test.assertEqual(Rez.Strings.ErrorServer, WatchApi.errorMessage(500));
+    // The watch's own connection codes: no phone link, a timeout, a dropped connection.
+    Test.assertEqual(Rez.Strings.ErrorOffline, WatchApi.errorMessage(-104, false));
+    Test.assertEqual(Rez.Strings.ErrorOffline, WatchApi.errorMessage(-300, false));
+    Test.assertEqual(Rez.Strings.ErrorOffline, WatchApi.errorMessage(-1004, false));
+    Test.assertEqual(Rez.Strings.ErrorBusy, WatchApi.errorMessage(429, false));
+    Test.assertEqual(Rez.Strings.ErrorServer, WatchApi.errorMessage(500, false));
+    // Negative, but not the network: a full watch, a file or a response it can't read.
+    Test.assertEqual(Rez.Strings.ErrorFull, WatchApi.errorMessage(-1000, false));
+    Test.assertEqual(Rez.Strings.ErrorServer, WatchApi.errorMessage(-1005, false));
+    Test.assertEqual(Rez.Strings.ErrorServer, WatchApi.errorMessage(-402, false));
+    // The server no longer knows the watch: "Add a book" registers it again.
+    Test.assertEqual(Rez.Strings.ErrorUnlinked, WatchApi.errorMessage(401, false));
+    return true;
+}
+
+(:test)
+function syncErrorsFitTheOneLineTheSyncScreenShows(logger as Logger) as Boolean {
+    var codes = [-1000, 401, 429, -104, -1004, 500, -1005];
+    var messages = [
+        Rez.Strings.SyncFull,
+        Rez.Strings.SyncUnlinked,
+        Rez.Strings.SyncBusy,
+        Rez.Strings.SyncOffline,
+        Rez.Strings.SyncOffline,
+        Rez.Strings.SyncFailed,
+        Rez.Strings.SyncFailed
+    ];
+
+    for (var i = 0; i < codes.size(); i++) {
+        var message = WatchApi.errorMessage(codes[i], true);
+        var line = (WatchUi.loadResource(message) as String) + " (" + codes[i] + ")";
+        Test.assertEqual(messages[i], message);
+        // The screen clips a longer line and draws a line break as a box.
+        Test.assert(line.length() <= 18);
+        Test.assert(line.find("\n") == null);
+    }
+
     return true;
 }
 
@@ -102,11 +135,11 @@ function parseChaptersPageReadsEachFilesIdAndPosition(logger as Logger) as Boole
     Test.assertEqual(0, chapters[1]["p"] as Number);
     Test.assert(page[:next] == null);
     Test.assert(WatchApi.parseChaptersPage(200, {"c" => [{"i" => 0}], "next" => null}) == null);
-    // Without its part index a file can't be put in order.
-    Test.assert(
-        WatchApi.parseChaptersPage(200, {"c" => [{"id" => "ch_a", "i" => 0}], "next" => null}) ==
-            null
-    );
+    // Without its part index a file can't be put in order, and without its size not counted.
+    var noPart = {"id" => "ch_a", "i" => 0, "b" => 977000};
+    var noSize = {"id" => "ch_a", "i" => 0, "p" => 0};
+    Test.assert(WatchApi.parseChaptersPage(200, {"c" => [noPart], "next" => null}) == null);
+    Test.assert(WatchApi.parseChaptersPage(200, {"c" => [noSize], "next" => null}) == null);
     Test.assert(WatchApi.parseChaptersPage(404, {"statusCode" => 404}) == null);
     return true;
 }
