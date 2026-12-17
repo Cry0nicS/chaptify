@@ -9,6 +9,7 @@ import {PublicJobError} from "./errors";
 import {createPublicId, createWatchDeviceToken, createWatchLinkCode, hashWatchSecret} from "./ids";
 import {ensurePathInside} from "./paths";
 import {checkWatchAudioRateLimit} from "./rate-limits";
+import {cleanupJobFiles} from "./storage";
 
 export const WATCH_LINK_CODE_LIFETIME_MS = 10 * 60 * 1000;
 
@@ -61,11 +62,27 @@ const DELIVERED = `(
     FROM watch_chapters c WHERE c.job_internal_id = j.internal_id
 )`;
 
-type BookRow = {internal_id: string; status: keyof typeof WATCH_BOOK_STATUS; delivered: number};
+type BookRow = {
+    internal_id: string;
+    status: keyof typeof WATCH_BOOK_STATUS;
+    expires_at: string | null;
+    delivered: number;
+};
 
-// Acknowledged wins over the job status: the watch keeps its copy after the server purge.
-const bookStatus = (book: Pick<BookRow, "status" | "delivered">) =>
-    book.delivered ? "delivered" : WATCH_BOOK_STATUS[book.status];
+/**
+ * Acknowledged wins over the job status: the watch keeps its copy after the server purge. A ready
+ * book past its expiry is already `expired`, as the audio route stops serving it at that moment,
+ * not at the next cleanup pass.
+ */
+const bookStatus = (book: Pick<BookRow, "status" | "expires_at" | "delivered">, now: Date) => {
+    if (book.delivered) {
+        return "delivered";
+    }
+
+    const held = book.expires_at !== null && book.expires_at > now.toISOString();
+
+    return book.status === "ready" && !held ? "expired" : WATCH_BOOK_STATUS[book.status];
+};
 
 const rowToDevice = (row: {id: number; public_device_id: string}): WatchDevice => ({
     id: row.id,
@@ -92,18 +109,23 @@ export const createWatchLibrary = (
     const revokeDeviceStatement = database.prepare(
         "UPDATE watch_devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL"
     );
+    const deleteDeviceCodes = database.prepare("DELETE FROM watch_link_codes WHERE device_id = ?");
+    const deleteDeviceChapters = database.prepare("DELETE FROM watch_chapters WHERE device_id = ?");
     const insertCode = database.prepare(
         "INSERT INTO watch_link_codes (code_hash, device_id, created_at, expires_at) VALUES (?, ?, ?, ?)"
     );
+    // Shared by the claim and the pre-upload check, so the two cannot drift apart.
+    const CLAIMABLE = `code_hash = ?
+        AND used_at IS NULL
+        AND expires_at > ?
+        AND device_id IN (SELECT id FROM watch_devices WHERE revoked_at IS NULL)`;
     // One statement, so two concurrent claims of the same code cannot both succeed.
-    const claimCode = database.prepare(`
-        UPDATE watch_link_codes SET used_at = ?
-        WHERE code_hash = ?
-            AND used_at IS NULL
-            AND expires_at > ?
-            AND device_id IN (SELECT id FROM watch_devices WHERE revoked_at IS NULL)
-        RETURNING device_id
-    `);
+    const claimCode = database.prepare(
+        `UPDATE watch_link_codes SET used_at = ? WHERE ${CLAIMABLE} RETURNING device_id`
+    );
+    const findClaimableCode = database.prepare(
+        `SELECT device_id FROM watch_link_codes WHERE ${CLAIMABLE}`
+    );
     const getDeviceById = database.prepare(
         "SELECT id, public_device_id FROM watch_devices WHERE id = ?"
     );
@@ -114,15 +136,18 @@ export const createWatchLibrary = (
             AND watch_removed_at IS NULL
     `);
 
-    const listPendingBooks = database.prepare(
-        "SELECT internal_id FROM jobs WHERE watch_device_id = ? AND status IN ('queued', 'ready')"
-    );
+    const listPendingBooks = database.prepare(`
+        SELECT internal_id FROM jobs
+        WHERE watch_device_id = ? AND status IN ('queued', 'ready')
+        ORDER BY id
+    `);
 
     const listBooks = database.prepare(`
         SELECT j.public_job_id AS id,
             COALESCE(h.embedded_title, h.book_title, j.display_filename) AS title,
             h.author AS author,
             j.status AS status,
+            j.expires_at AS expires_at,
             ${DELIVERED} AS delivered,
             (SELECT COUNT(*) FROM watch_chapters c WHERE c.job_internal_id = j.internal_id) AS files
         FROM jobs j
@@ -132,7 +157,7 @@ export const createWatchLibrary = (
     `);
 
     const findBook = database.prepare(`
-        SELECT j.internal_id, j.status, ${DELIVERED} AS delivered FROM jobs j
+        SELECT j.internal_id, j.status, j.expires_at, ${DELIVERED} AS delivered FROM jobs j
         WHERE j.public_job_id = ? AND j.watch_device_id = ?
     `);
     const markRemoved = database.prepare(
@@ -162,24 +187,37 @@ export const createWatchLibrary = (
     const jobs = createJobRepository(database);
 
     /**
-     * Purges a book whose files are still held, through the same path as the user's delete. A book
-     * mid-processing is left alone (the worker would recreate its files); the worker purges it once
-     * processing ends.
+     * Purges a book whose files are still held. A ready book goes through the same path as the
+     * user's delete. A queued book leaves the queue first and loses its files second, so the
+     * worker cannot claim a job whose files are being deleted. A book mid-processing is left alone
+     * (the worker would recreate its files); the worker purges it once processing ends.
      */
     const purgeHeldBook = async (internalId: string, now: Date) => {
         const job = jobs.findByInternalId(internalId);
-        if (job?.status === "queued" || job?.status === "ready") {
+        if (job?.status === "ready") {
             await purgeJob(config.storageRoot, jobs, job, now.toISOString());
+        } else if (
+            job?.status === "queued" &&
+            jobs.markExpired(internalId, now.toISOString(), "queued")
+        ) {
+            jobs.releaseStorageReservation(internalId, now.toISOString());
+            await cleanupJobFiles(config.storageRoot, internalId);
+        }
+    };
+
+    const hashCode = (code: string) => hashWatchSecret(code.trim().toUpperCase());
+
+    const requireLibraryRoom = (deviceId: number) => {
+        const {count} = countPendingBooks.get(deviceId) as {count: number};
+        if (count >= config.watchMaxPendingBooks) {
+            throw new PublicJobError("WATCH_LIBRARY_FULL");
         }
     };
 
     // `validAt` is when the code must still be unexpired: an upload's start, not its end.
     const claimLinkCode = (code: string, now: Date, validAt = now): WatchDevice | null => {
-        const claimed = claimCode.get(
-            now.toISOString(),
-            hashWatchSecret(code.trim().toUpperCase()),
-            validAt.toISOString()
-        ) as {device_id: number} | undefined;
+        const claimed = claimCode.get(now.toISOString(), hashCode(code), validAt.toISOString()) as
+            {device_id: number} | undefined;
 
         if (!claimed) {
             return null;
@@ -199,14 +237,18 @@ export const createWatchLibrary = (
                 throw new PublicJobError("WATCH_CODE_INVALID");
             }
 
-            const {count} = countPendingBooks.get(device.id) as {count: number};
-            if (count >= config.watchMaxPendingBooks) {
-                throw new PublicJobError("WATCH_LIBRARY_FULL");
-            }
+            requireLibraryRoom(device.id);
 
             return device;
         }
     );
+
+    // The token and everything stored for the watch besides its books go in one step.
+    const forgetDevice = database.transaction((deviceId: number, now: string) => {
+        revokeDeviceStatement.run(now, deviceId);
+        deleteDeviceCodes.run(deviceId);
+        deleteDeviceChapters.run(deviceId);
+    });
 
     return {
         /** Returns the raw token exactly once; only its hash is stored. */
@@ -264,16 +306,32 @@ export const createWatchLibrary = (
         },
 
         /**
+         * `POST /api/watch-codes/check`: throws what claiming the code for an upload starting now
+         * would throw (`WATCH_CODE_INVALID`, `WATCH_LIBRARY_FULL`) and changes nothing. Only a
+         * hint for the upload form: the claim at job creation stays the final check.
+         */
+        checkLinkCode(code: string, now = new Date()): void {
+            const claimable = findClaimableCode.get(hashCode(code), now.toISOString()) as
+                {device_id: number} | undefined;
+            if (!claimable) {
+                throw new PublicJobError("WATCH_CODE_INVALID");
+            }
+
+            requireLibraryRoom(claimable.device_id);
+        },
+
+        /**
          * `GET /api/watch/library`: the device's books, `page` being the offset a previous page
          * returned as `next`.
          */
-        listLibrary(device: WatchDevice, page: number) {
+        listLibrary(device: WatchDevice, page: number, now = new Date()) {
             const books = (
                 listBooks.all(device.id) as {
                     id: string;
                     title: string;
                     author: string | null;
                     status: keyof typeof WATCH_BOOK_STATUS;
+                    expires_at: string | null;
                     delivered: number;
                     files: number;
                 }[]
@@ -281,7 +339,7 @@ export const createWatchLibrary = (
                 id: book.id,
                 t: clip(book.title),
                 a: clip(book.author),
-                s: bookStatus(book),
+                s: bookStatus(book, now),
                 n: book.files
             }));
             const {page: b, next} = paginate(books, page);
@@ -369,12 +427,13 @@ export const createWatchLibrary = (
                 await purgeHeldBook(book.internal_id, now);
             }
 
-            return {s: bookStatus(updated)};
+            return {s: bookStatus(updated, now)};
         },
 
         /**
-         * `POST /api/watch/books/:bookId/remove`: drops the book from the library and purges its
-         * files if they are still held. Idempotent; null when the book is not this device's.
+         * `POST /api/watch/books/:bookId/remove`: drops the book from the library, deletes its file
+         * rows (chapter titles) and purges its files if they are still held. Idempotent; null when
+         * the book is not this device's.
          */
         async removeBook(device: WatchDevice, bookId: string, now = new Date()) {
             const book = findBook.get(bookId, device.id) as BookRow | undefined;
@@ -383,21 +442,31 @@ export const createWatchLibrary = (
             }
 
             markRemoved.run(now.toISOString(), book.internal_id);
+            jobs.deleteWatchChapters(book.internal_id);
             await purgeHeldBook(book.internal_id, now);
 
             return {status: "removed" as const};
         },
 
         /**
-         * "Forget this watch": the token stops working, its unclaimed codes with it, and every
-         * book the watch has not acknowledged is purged.
+         * "Forget this watch": the token stops working, the watch's link codes and file rows
+         * (chapter titles) are deleted, and every book it has not acknowledged is purged. Cleanup
+         * deletes the device row once none of its books is still queued, processing or ready.
          */
         async revokeDevice(device: WatchDevice, now = new Date()) {
-            revokeDeviceStatement.run(now.toISOString(), device.id);
+            forgetDevice(device.id, now.toISOString());
             for (const {internal_id} of listPendingBooks.all(device.id) as {
                 internal_id: string;
             }[]) {
-                await purgeHeldBook(internal_id, now);
+                // The watch cannot retry (its token is gone), so one failed purge must not keep
+                // the other books; cleanup retries the one that failed.
+                try {
+                    await purgeHeldBook(internal_id, now);
+                } catch (error) {
+                    console.warn("Purge failed for a forgotten watch's book", {
+                        error: String(error)
+                    });
+                }
             }
         }
     };

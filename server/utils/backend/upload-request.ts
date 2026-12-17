@@ -4,8 +4,8 @@ import {mkdir} from "node:fs/promises";
 import {join} from "node:path";
 import formidable, {errors as formidableErrors} from "formidable";
 import {z} from "zod";
+import {WATCH_LINK_CODE_ALPHABET, WATCH_LINK_CODE_LENGTH} from "../../../shared/utils/constants";
 import {PublicJobError} from "./errors";
-import {WATCH_LINK_CODE_ALPHABET, WATCH_LINK_CODE_LENGTH} from "./ids";
 import {ensurePathInside} from "./paths";
 import {detectUploadExtension} from "./storage";
 
@@ -27,6 +27,8 @@ export const UPLOAD_FIELD_NAMES = [
     "watchCode"
 ] as const;
 
+const WATCH_CODE_PATTERN = `[${WATCH_LINK_CODE_ALPHABET}]{${WATCH_LINK_CODE_LENGTH}}`;
+
 const fieldsSchema = z.object({
     email: z.string().email().max(320),
     // Blank means no watch; anything else must be a code a watch could have shown.
@@ -34,9 +36,18 @@ const fieldsSchema = z.object({
         .string()
         .trim()
         .toUpperCase()
-        .regex(new RegExp(`^([${WATCH_LINK_CODE_ALPHABET}]{${WATCH_LINK_CODE_LENGTH}})?$`))
+        .regex(new RegExp(`^(${WATCH_CODE_PATTERN})?$`))
         .transform((code) => code || null)
         .optional()
+});
+
+/** The body of `POST /api/watch-codes/check`: a code a watch could have shown, as a person types it. */
+export const watchCodeCheckSchema = z.object({
+    watchCode: z
+        .string()
+        .trim()
+        .toUpperCase()
+        .regex(new RegExp(`^${WATCH_CODE_PATTERN}$`))
 });
 
 export interface ParsedUpload {

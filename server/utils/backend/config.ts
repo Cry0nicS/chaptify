@@ -65,6 +65,8 @@ const runtimeConfigSchema = z.object({
     // Per hour: watch registrations per IP, and link codes per registered watch.
     watchRegistrationRateLimit: numericEnvSchema(10, 1),
     watchLinkCodeRateLimit: numericEnvSchema(10, 1),
+    // Per hour, per IP: watch codes the upload form may check before an upload starts.
+    watchCodeCheckRateLimit: numericEnvSchema(20, 1),
     // Per hour, per watch: audio files fetched. A full sync of two max-size books, with retries.
     watchAudioRateLimit: numericEnvSchema(1_000, 1),
     // Watch-bound books one device may hold before it acknowledges them (queued, processing, ready).
@@ -189,6 +191,11 @@ export const validateProductionConfig = (
     // The privacy page promises that an unsynced watch book is deleted within 7 days.
     if (config.watchRetentionHours > 168) {
         problems.push("NUXT_WATCH_RETENTION_HOURS must not exceed 168 (7 days)");
+    }
+
+    // Shorter parts multiply the files of one book past what a watch may fetch in an hour.
+    if (config.watchMaxPartSeconds < 300) {
+        problems.push("NUXT_WATCH_MAX_PART_SECONDS must be at least 300 (5 minutes)");
     }
 
     if (!config.siteUrl) {

@@ -22,6 +22,11 @@ export const PUBLIC_PROCESSING_ERROR_CODES = [
 
 export const DEFAULT_JOB_RETENTION_HOURS = 12;
 
+/** No 0/O, 1/I/L: the code is read off a small watch screen and typed by hand. */
+export const WATCH_LINK_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+
+export const WATCH_LINK_CODE_LENGTH = 6;
+
 export const CONTACT_TOPICS = ["feature", "bug", "copyright", "other"] as const;
 
 export const CONTACT_NAME_MAX_LENGTH = 100;

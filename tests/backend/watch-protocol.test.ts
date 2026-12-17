@@ -78,6 +78,9 @@ describe("watch protocol", () => {
 
         await processJob(config, jobs, jobs.claimQueuedJob(new Date().toISOString())!);
 
+        // The files are on disk now, so the upload-time reservation is not held for the 7 days.
+        expect(jobs.hasActiveStorageReservation("protocol-job")).toBe(false);
+
         const books = readAllPages((page) => {
             const {b, next} = watch.listLibrary(device, page);
 
@@ -99,10 +102,10 @@ describe("watch protocol", () => {
             return {items: c, next};
         });
         expect(chapters.map(({i, p, t}) => [i, p, t])).toEqual([
-            [0, 0, "Intro One (part 1)"],
-            [0, 1, "Intro One (part 2)"],
-            [1, 0, "Second Part (part 1)"],
-            [1, 1, "Second Part (part 2)"]
+            [0, 0, "Intro/One (part 1)"],
+            [0, 1, "Intro/One (part 2)"],
+            [1, 0, "Second: Part (part 1)"],
+            [1, 1, "Second: Part (part 2)"]
         ]);
 
         for (const [index, chapter] of chapters.entries()) {

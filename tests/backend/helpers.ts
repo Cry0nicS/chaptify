@@ -74,6 +74,7 @@ export const makeConfig = (storageRoot: string): BackendConfig => ({
     contactRateLimit: 5,
     watchRegistrationRateLimit: 10,
     watchLinkCodeRateLimit: 10,
+    watchCodeCheckRateLimit: 20,
     watchAudioRateLimit: 1_000,
     watchMaxPendingBooks: 2,
     watchRetentionHours: 168,

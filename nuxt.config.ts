@@ -81,6 +81,7 @@ export default defineNuxtConfig({
         contactRateLimit: "5",
         watchRegistrationRateLimit: "10",
         watchLinkCodeRateLimit: "10",
+        watchCodeCheckRateLimit: "20",
         watchAudioRateLimit: "1000",
         watchMaxPendingBooks: "2",
         watchRetentionHours: "168",
@@ -89,7 +90,10 @@ export default defineNuxtConfig({
         public: {
             // Cloudflare Web Analytics beacon token (NUXT_PUBLIC_CLOUDFLARE_BEACON_TOKEN). The
             // token is public by design (it ends up in the page HTML). Blank = beacon not loaded.
-            cloudflareBeaconToken: ""
+            cloudflareBeaconToken: "",
+            // NUXT_PUBLIC_WATCH_DELIVERY. Off: the result page asks whether people want Garmin
+            // delivery ("coming soon"). On: the upload form takes a watch code instead.
+            watchDelivery: false
         }
     },
 

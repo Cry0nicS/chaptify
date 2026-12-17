@@ -1,9 +1,9 @@
 import type {BackendConfig} from "../../server/utils/backend/config";
 import type {CreateJobInput, JobRepository} from "../../server/utils/backend/database";
 import {Buffer} from "node:buffer";
-import {mkdir, readFile, writeFile} from "node:fs/promises";
+import {access, mkdir, readFile, writeFile} from "node:fs/promises";
 import {dirname, join} from "node:path";
-import {describe, expect, it} from "vitest";
+import {describe, expect, it, vi} from "vitest";
 import {toPublicJobStatus} from "../../server/utils/backend/database";
 import {createWatchLibrary} from "../../server/utils/backend/watch-library";
 import {createRepository, makeConfig, registerBackendTestHooks} from "./helpers";
@@ -117,7 +117,7 @@ describe("watch library: linking an upload", () => {
         const {token} = library.registerDevice(now);
         const device = library.authenticateDevice(token, now)!;
 
-        return {jobs, library, device, token};
+        return {database, jobs, library, device, token};
     };
 
     let jobCount = 0;
@@ -247,6 +247,67 @@ describe("watch library: linking an upload", () => {
             library.claimLinkCodeForUpload(expired, new Date("2026-12-15T10:11:00.000Z"))
         ).toThrow(expect.objectContaining({code: "WATCH_CODE_INVALID"}));
     });
+
+    it("checks a code before the upload without claiming it or changing anything", async () => {
+        const {database, library, device} = await setUp();
+        const {code} = library.issueLinkCode(device, now);
+        const stored = () =>
+            JSON.stringify(
+                ["watch_link_codes", "watch_devices", "jobs"].map((table) =>
+                    database.prepare(`SELECT * FROM ${table}`).all()
+                )
+            );
+        const before = stored();
+
+        expect(library.checkLinkCode(code, now)).toBeUndefined();
+        expect(library.checkLinkCode(` ${code.toLowerCase()} `, now)).toBeUndefined();
+
+        expect(stored()).toBe(before);
+        expect(library.claimLinkCodeForUpload(code, now).id).toBe(device.id);
+    });
+
+    it("refuses an unknown, used or expired code, or a forgotten watch's, at the check", async () => {
+        const {library, device} = await setUp();
+        const used = library.issueLinkCode(device, now).code;
+        library.claimLinkCodeForUpload(used, now);
+        const expired = library.issueLinkCode(device, now).code;
+        const invalid = expect.objectContaining({code: "WATCH_CODE_INVALID"});
+
+        expect(() => library.checkLinkCode("ZZZZZZ", now)).toThrow(invalid);
+        expect(() => library.checkLinkCode(used, now)).toThrow(invalid);
+        expect(() => library.checkLinkCode(expired, new Date("2026-12-15T10:10:00.000Z"))).toThrow(
+            invalid
+        );
+
+        const other = library.authenticateDevice(library.registerDevice(now).token, now)!;
+        const revoked = library.issueLinkCode(other, now).code;
+        await library.revokeDevice(other, now);
+        expect(() => library.checkLinkCode(revoked, now)).toThrow(invalid);
+    });
+
+    it("refuses a code for a full library at the check, and leaves the code usable", async () => {
+        const {jobs, library, device} = await setUp();
+        for (let book = 0; book < 2; book += 1) {
+            createJob(
+                jobs,
+                library.claimLinkCodeForUpload(library.issueLinkCode(device, now).code, now).id
+            );
+        }
+        const {code} = library.issueLinkCode(device, now);
+
+        expect(() => library.checkLinkCode(code, now)).toThrow(
+            expect.objectContaining({code: "WATCH_LIBRARY_FULL"})
+        );
+
+        jobs.markFailed(
+            jobs.findByPublicId(`public-job-${jobCount}-padding`)!.internalId,
+            "PROCESSING_FAILED",
+            "x",
+            now.toISOString()
+        );
+        expect(library.checkLinkCode(code, now)).toBeUndefined();
+        expect(library.claimLinkCodeForUpload(code, now).id).toBe(device.id);
+    });
 });
 
 describe("watch library: reading", () => {
@@ -261,7 +322,7 @@ describe("watch library: reading", () => {
         const library = createWatchLibrary(database, {...makeConfig(storageRoot), ...overrides});
         const register = () => library.authenticateDevice(library.registerDevice(now).token, now)!;
 
-        return {storageRoot, jobs, library, device: register(), other: register()};
+        return {storageRoot, database, jobs, library, device: register(), other: register()};
     };
 
     let bookCount = 0;
@@ -340,7 +401,7 @@ describe("watch library: reading", () => {
             segmented: false
         });
 
-        expect(library.listLibrary(device, 0)).toEqual({
+        expect(library.listLibrary(device, 0, now)).toEqual({
             b: [
                 {id: processing, t: "Processing", a: null, s: "preparing", n: 0},
                 {id: ready, t: "Embedded Title", a: "An Author", s: "ready", n: 3},
@@ -549,16 +610,69 @@ describe("watch library: reading", () => {
         expect(await library.openChapterAudio(device, file!.chapterId, now)).toBeNull();
         expect(jobs.findByPublicId(held)?.status).toBe("expired");
         expect(library.listLibrary(device, 0).b.map((book) => book.id)).toEqual([kept]);
+        // A removed book's chapter titles go with it, delivered or not; the kept book's stay.
+        for (const book of [held, delivered]) {
+            expect(jobs.listWatchChapters(jobs.findByPublicId(book)!.internalId)).toEqual([]);
+            expect(library.listChapters(device, book, 0)).toEqual({c: [], next: null});
+        }
+        expect(jobs.listWatchChapters(jobs.findByPublicId(kept)!.internalId)).toHaveLength(1);
+    });
+
+    it("lists a ready book as expired from the moment its audio stops, before cleanup runs", async () => {
+        const {storageRoot, jobs, library, device} = await setUp();
+        const book = addBook(jobs, device.id, "ready", {files: 1});
+        const [file] = await writeFiles(storageRoot, jobs, book);
+        const justBefore = new Date(Date.parse(later) - 1);
+        const atExpiry = new Date(later);
+
+        expect(library.listLibrary(device, 0, justBefore).b[0]!.s).toBe("ready");
+        expect(await library.openChapterAudio(device, file!.chapterId, justBefore)).not.toBeNull();
+
+        expect(library.listLibrary(device, 0, atExpiry).b[0]!.s).toBe("expired");
+        expect(await library.openChapterAudio(device, file!.chapterId, atExpiry)).toBeNull();
+        expect(await library.acknowledgeBook(device, book, [], atExpiry)).toEqual({s: "expired"});
+    });
+
+    it("takes a queued book out of the queue before deleting its files, so the worker cannot claim it", async () => {
+        const {storageRoot, jobs, library, device} = await setUp();
+        const book = addBook(jobs, device.id, "queued");
+        const {internalId} = jobs.findByPublicId(book)!;
+        const directory = join(storageRoot, "jobs", internalId);
+        await mkdir(join(directory, "source"), {recursive: true});
+        await writeFile(join(directory, "source", "source.m4b"), "upload");
+        jobs.createStorageReservationIfCapacity(
+            {
+                ownerId: internalId,
+                reservedBytes: 80,
+                createdAt: now.toISOString(),
+                expiresAt: later
+            },
+            100
+        );
+
+        const removing = library.removeBook(device, book, now);
+        // The worker polls while the API is still deleting the files.
+        expect(jobs.claimQueuedJob(now.toISOString())).toBeNull();
+        await removing;
+
+        expect(jobs.findByPublicId(book)?.status).toBe("expired");
+        expect(jobs.hasActiveStorageReservation(internalId)).toBe(false);
+        await expect(access(directory)).rejects.toThrow();
     });
 
     it("purges a revoked device's pending books and rejects its token", async () => {
-        const {storageRoot, jobs, library, other} = await setUp();
+        const {storageRoot, database, jobs, library, other} = await setUp();
         const {token} = library.registerDevice(now);
         const device = library.authenticateDevice(token, now)!;
         const ready = addBook(jobs, device.id, "ready", {files: 2});
         const [file] = await writeFiles(storageRoot, jobs, ready);
         await library.acknowledgeBook(device, ready, [file!.chapterId], now);
+        const delivered = addBook(jobs, device.id, "ready", {files: 1});
+        const [deliveredFile] = jobs.listWatchChapters(jobs.findByPublicId(delivered)!.internalId);
+        await library.acknowledgeBook(device, delivered, [deliveredFile!.chapterId], now);
         const theirs = addBook(jobs, other.id, "ready", {files: 1});
+        library.issueLinkCode(device, now);
+        library.issueLinkCode(other, now);
         // Last: adding a ready book claims the oldest queued one.
         const queued = addBook(jobs, device.id, "queued");
 
@@ -569,5 +683,34 @@ describe("watch library: reading", () => {
         expect(jobs.findByPublicId(queued)?.status).toBe("expired");
         expect(jobs.findByPublicId(theirs)?.status).toBe("ready");
         expect(await library.openChapterAudio(device, file!.chapterId, now)).toBeNull();
+        // Its link codes and chapter titles are gone, delivered books included; the other watch's stay.
+        const devicesWith = (table: string) =>
+            database.prepare(`SELECT DISTINCT device_id FROM ${table}`).pluck().all();
+        expect(devicesWith("watch_link_codes")).toEqual([other.id]);
+        expect(devicesWith("watch_chapters")).toEqual([other.id]);
+        // The uploader's status page still knows the job was sent to a watch.
+        expect(toPublicJobStatus(jobs.findByPublicId(delivered)!).watchBound).toBe(true);
+    });
+
+    it("keeps purging a forgotten watch's other books when one purge fails", async () => {
+        const {storageRoot, database, jobs, library, device} = await setUp();
+        const broken = addBook(jobs, device.id, "ready", {files: 1});
+        const fine = addBook(jobs, device.id, "ready", {files: 1});
+        await writeFiles(storageRoot, jobs, fine);
+        // A path outside the storage root makes the purge of the first book throw.
+        database
+            .prepare("UPDATE jobs SET output_path = ? WHERE public_job_id = ?")
+            .run(join(storageRoot, "..", "outside"), broken);
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+        await library.revokeDevice(device, now);
+
+        expect(warn).toHaveBeenCalledTimes(1);
+        warn.mockRestore();
+        expect(jobs.findByPublicId(broken)?.status).toBe("ready");
+        expect(jobs.findByPublicId(fine)?.status).toBe("expired");
+        await expect(
+            access(join(storageRoot, "jobs", jobs.findByPublicId(fine)!.internalId))
+        ).rejects.toThrow();
     });
 });

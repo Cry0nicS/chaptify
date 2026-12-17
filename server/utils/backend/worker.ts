@@ -9,7 +9,6 @@ import {PublicJobError} from "./errors";
 import {createSignedDownloadToken} from "./ids";
 import {createMailgunService} from "./mailgun";
 import {
-    chapterTitleFromFilename,
     convertAudio as convertAudioDefault,
     inspectAudioFile as inspectAudioFileDefault,
     probeForConversion as probeForConversionDefault,
@@ -320,7 +319,8 @@ export const processJob = async (
                         return {
                             chapterIndex: part.chapterIndex,
                             partIndex: part.partIndex,
-                            title: chapterTitleFromFilename(basename(path)),
+                            // As tagged on the file, punctuation included; not the file-name form.
+                            title: part.title,
                             durationSeconds: part.end - part.start,
                             sizeBytes: (await statPath(path)).size,
                             relativePath: relative(config.storageRoot, path)
@@ -370,6 +370,12 @@ export const processJob = async (
             return;
         }
         readyTransitionSucceeded = true;
+
+        // A watch book is held for days, not hours. Its files are on disk and already lower the
+        // free space new uploads are checked against, so the upload-time reservation ends here.
+        if (job.watchDeviceId !== null) {
+            jobs.releaseStorageReservation(job.internalId, completedAt.toISOString());
+        }
 
         // The library skips a book still processing when it is removed or its watch forgotten
         // (purging then would race this worker), so the purge happens here instead.

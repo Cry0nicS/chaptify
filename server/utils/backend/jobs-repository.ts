@@ -141,6 +141,15 @@ export interface WatchChapterRecord extends WatchChapterInput {
     chapterId: string;
 }
 
+// A watch-bound job (`j`) whose book was removed from the watch, or whose watch was forgotten: its
+// device is revoked, or already deleted by cleanup.
+const WATCH_BOOK_DROPPED = `j.watch_device_id IS NOT NULL AND (
+    j.watch_removed_at IS NOT NULL
+    OR NOT EXISTS (
+        SELECT 1 FROM watch_devices d WHERE d.id = j.watch_device_id AND d.revoked_at IS NULL
+    )
+)`;
+
 export const createJobRepository = (database: Database.Database) => {
     const history = createUploadHistoryRepository(database);
     const getByPublicIdStatement = database.prepare("SELECT * FROM jobs WHERE public_job_id = ?");
@@ -860,13 +869,30 @@ export const createJobRepository = (database: Database.Database) => {
         },
 
         /**
+         * Ready watch books nothing will fetch any more: removed from the watch, or on a forgotten
+         * watch. The purge normally happens at once; this is how cleanup retries one that failed.
+         */
+        listDroppedReadyWatchJobs(): JobRecord[] {
+            const rows = database
+                .prepare(
+                    `SELECT j.* FROM jobs j WHERE j.status = 'ready' AND ${WATCH_BOOK_DROPPED}`
+                )
+                .all() as Array<Record<string, unknown>>;
+
+            return rows.map(rowToJob);
+        },
+
+        /**
          * Makes an expired job non-downloadable after file cleanup.
          *
          * Clearing both token hashes invalidates emailed links and browser-session downloads while
          * preserving the public job record for status display. Returns true only when this call
          * moved the job to `expired`, so a repeat or racing call can skip follow-up work.
+         *
+         * `onlyFrom` moves the job only while it is still in that state: one statement takes a
+         * queued job out of the queue, so the worker cannot claim it afterwards.
          */
-        markExpired(internalId: string, now: string): boolean {
+        markExpired(internalId: string, now: string, onlyFrom: "queued" | null = null): boolean {
             const result = database
                 .prepare(
                     `
@@ -877,10 +903,10 @@ export const createJobRepository = (database: Database.Database) => {
                         email = NULL,
                         output_path = NULL,
                         completed_at = COALESCE(completed_at, ?)
-                    WHERE internal_id = ? AND status <> 'expired'
+                    WHERE internal_id = ? AND status <> 'expired' AND (? IS NULL OR status = ?)
                 `
                 )
-                .run(now, internalId);
+                .run(now, internalId, onlyFrom, onlyFrom);
             database
                 .prepare(
                     `
@@ -922,10 +948,14 @@ export const createJobRepository = (database: Database.Database) => {
             return rows.map(rowToJob);
         },
 
+        /**
+         * The jobs that may own a directory. An expired job owns none, so a directory its purge
+         * left behind is an orphan like any other.
+         */
         listKnownInternalIds(): string[] {
-            const rows = database.prepare("SELECT internal_id FROM jobs").all() as Array<{
-                internal_id: string;
-            }>;
+            const rows = database
+                .prepare("SELECT internal_id FROM jobs WHERE status <> 'expired'")
+                .all() as Array<{internal_id: string}>;
 
             return rows.map((row) => row.internal_id);
         },
@@ -990,10 +1020,7 @@ export const createJobRepository = (database: Database.Database) => {
                 database
                     .prepare(
                         `
-                    SELECT 1 FROM jobs j
-                    JOIN watch_devices d ON d.id = j.watch_device_id
-                    WHERE j.internal_id = ?
-                        AND (j.watch_removed_at IS NOT NULL OR d.revoked_at IS NOT NULL)
+                    SELECT 1 FROM jobs j WHERE j.internal_id = ? AND ${WATCH_BOOK_DROPPED}
                 `
                     )
                     .get(internalId) !== undefined
@@ -1044,17 +1071,74 @@ export const createJobRepository = (database: Database.Database) => {
                 .all(internalId) as WatchChapterRecord[];
         },
 
-        /** Drops link codes that expired unclaimed; a used code stays as the link's record. */
-        deleteExpiredWatchLinkCodes(now: string) {
-            database
-                .prepare("DELETE FROM watch_link_codes WHERE used_at IS NULL AND expires_at <= ?")
-                .run(now);
-        },
+        /**
+         * Deletes the watch rows nothing needs any more:
+         * - a forgotten watch, once none of its books is queued, processing or ready (the worker
+         *   and cleanup still read its row to purge those);
+         * - a watch that never had a book and was last seen before `devicesUnseenSince` (it
+         *   registers again by itself when it next asks for a code);
+         * - link codes, used or not, that expired before `codesExpiredBefore`, and the codes of a
+         *   deleted watch. The caller keeps `codesExpiredBefore` far enough back that no upload
+         *   started before a code expired can still be waiting to claim it.
+         */
+        deleteStaleWatchRecords: database.transaction(
+            (codesExpiredBefore: string, devicesUnseenSince: string) => {
+                database
+                    .prepare(
+                        `
+                        DELETE FROM watch_devices
+                        WHERE (
+                            revoked_at IS NOT NULL
+                            AND id NOT IN (
+                                SELECT watch_device_id FROM jobs
+                                WHERE watch_device_id IS NOT NULL
+                                    AND status IN ('queued', 'processing', 'ready')
+                            )
+                        ) OR (
+                            COALESCE(last_seen_at, created_at) <= ?
+                            AND id NOT IN (
+                                SELECT watch_device_id FROM jobs WHERE watch_device_id IS NOT NULL
+                            )
+                        )
+                    `
+                    )
+                    .run(devicesUnseenSince);
+                database
+                    .prepare(
+                        `
+                        DELETE FROM watch_link_codes
+                        WHERE expires_at <= ?
+                            OR device_id NOT IN (SELECT id FROM watch_devices)
+                    `
+                    )
+                    .run(codesExpiredBefore);
+            }
+        ),
 
         deleteWatchChapters(internalId: string) {
             database
                 .prepare("DELETE FROM watch_chapters WHERE job_internal_id = ?")
                 .run(internalId);
+        },
+
+        /**
+         * Drops the file rows (chapter titles) of a purged book the watch never fully confirmed:
+         * its files are gone, so the rows describe nothing. A delivered book keeps its rows,
+         * because the watch's library mirrors them.
+         */
+        deleteUndeliveredWatchChapters(internalId: string) {
+            database
+                .prepare(
+                    `
+                    DELETE FROM watch_chapters
+                    WHERE job_internal_id = ?
+                        AND EXISTS (
+                            SELECT 1 FROM watch_chapters
+                            WHERE job_internal_id = ? AND delivered_at IS NULL
+                        )
+                `
+                )
+                .run(internalId, internalId);
         },
 
         recordHistoryInspection: history.recordInspection,

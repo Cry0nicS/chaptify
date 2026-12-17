@@ -1,5 +1,6 @@
 import {Buffer} from "node:buffer";
 import {createHash, createHmac, randomBytes, randomInt, timingSafeEqual} from "node:crypto";
+import {WATCH_LINK_CODE_ALPHABET, WATCH_LINK_CODE_LENGTH} from "../../../shared/utils/constants";
 
 /**
  * Public, non-secret identifier used in status URLs and user-facing API responses.
@@ -38,11 +39,6 @@ export const createBrowserDownloadGrantToken = (): string => randomBytes(32).toS
  * Secret bearer token a watch receives once at registration and sends on every later call.
  */
 export const createWatchDeviceToken = (): string => randomBytes(32).toString("base64url");
-
-/** No 0/O, 1/I/L: the code is read off a small watch screen and typed by hand. */
-export const WATCH_LINK_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-
-export const WATCH_LINK_CODE_LENGTH = 6;
 
 export const createWatchLinkCode = (): string =>
     Array.from(
