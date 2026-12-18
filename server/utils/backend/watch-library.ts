@@ -4,7 +4,7 @@ import {Buffer} from "node:buffer";
 import {stat} from "node:fs/promises";
 import {join} from "node:path";
 import {purgeJob} from "./cleanup";
-import {createJobRepository} from "./database";
+import {createJobRepository, WATCH_BOOK_DELIVERED} from "./database";
 import {PublicJobError} from "./errors";
 import {createPublicId, createWatchDeviceToken, createWatchLinkCode, hashWatchSecret} from "./ids";
 import {ensurePathInside} from "./paths";
@@ -31,18 +31,19 @@ const clip = (text: string | null) =>
     text === null ? null : Array.from(text).slice(0, MAX_TEXT_CHARACTERS).join("");
 
 /**
- * Cuts `items` into a page starting at offset `start`. `next` is the offset to request next, or
- * null on the last page.
+ * Cuts a page from `rows`, the items after the requested cursor in cursor order. `next` is the
+ * cursor (row id) of the page's last item, or null on the last page. A cursor rather than an
+ * offset, so removing or adding an item between two page reads never skips another one.
  */
-const paginate = <T>(items: T[], start: number) => {
+const paginate = <T>(rows: {cursor: number; item: T}[]) => {
     const page: T[] = [];
     let bytes = 0;
-    for (let index = Math.max(0, start); index < items.length; index += 1) {
-        bytes += Buffer.byteLength(JSON.stringify(items[index])) + 1;
+    for (const [index, {item}] of rows.entries()) {
+        bytes += Buffer.byteLength(JSON.stringify(item)) + 1;
         if (bytes > WATCH_PAGE_BUDGET_BYTES && page.length > 0) {
-            return {page, next: index};
+            return {page, next: rows[index - 1]!.cursor};
         }
-        page.push(items[index]!);
+        page.push(item);
     }
 
     return {page, next: null};
@@ -55,12 +56,6 @@ const WATCH_BOOK_STATUS = {
     failed: "failed",
     expired: "expired"
 } as const;
-
-// A book is acknowledged once the watch has confirmed every one of its files.
-const DELIVERED = `(
-    SELECT COUNT(*) > 0 AND COUNT(c.delivered_at) = COUNT(*)
-    FROM watch_chapters c WHERE c.job_internal_id = j.internal_id
-)`;
 
 type BookRow = {
     internal_id: string;
@@ -129,11 +124,12 @@ export const createWatchLibrary = (
     const getDeviceById = database.prepare(
         "SELECT id, public_device_id FROM watch_devices WHERE id = ?"
     );
-    // Books the watch still expects; acknowledging purges a book to 'expired', removing hides it.
+    // Books the watch still expects. An acknowledged book stops counting at once, even while its
+    // purge is still pending; removing one hides it.
     const countPendingBooks = database.prepare(`
-        SELECT COUNT(*) AS count FROM jobs
-        WHERE watch_device_id = ? AND status IN ('queued', 'processing', 'ready')
-            AND watch_removed_at IS NULL
+        SELECT COUNT(*) AS count FROM jobs j
+        WHERE j.watch_device_id = ? AND j.status IN ('queued', 'processing', 'ready')
+            AND j.watch_removed_at IS NULL AND NOT ${WATCH_BOOK_DELIVERED}
     `);
 
     const listPendingBooks = database.prepare(`
@@ -143,21 +139,21 @@ export const createWatchLibrary = (
     `);
 
     const listBooks = database.prepare(`
-        SELECT j.public_job_id AS id,
+        SELECT j.id AS cursor, j.public_job_id AS id,
             COALESCE(h.embedded_title, h.book_title, j.display_filename) AS title,
             h.author AS author,
             j.status AS status,
             j.expires_at AS expires_at,
-            ${DELIVERED} AS delivered,
+            ${WATCH_BOOK_DELIVERED} AS delivered,
             (SELECT COUNT(*) FROM watch_chapters c WHERE c.job_internal_id = j.internal_id) AS files
         FROM jobs j
         LEFT JOIN upload_history h ON h.public_job_id = j.public_job_id
-        WHERE j.watch_device_id = ? AND j.watch_removed_at IS NULL
-        ORDER BY j.created_at, j.id
+        WHERE j.watch_device_id = ? AND j.watch_removed_at IS NULL AND j.id > ?
+        ORDER BY j.id
     `);
 
     const findBook = database.prepare(`
-        SELECT j.internal_id, j.status, j.expires_at, ${DELIVERED} AS delivered FROM jobs j
+        SELECT j.internal_id, j.status, j.expires_at, ${WATCH_BOOK_DELIVERED} AS delivered FROM jobs j
         WHERE j.public_job_id = ? AND j.watch_device_id = ?
     `);
     const markRemoved = database.prepare(
@@ -168,20 +164,23 @@ export const createWatchLibrary = (
         WHERE job_internal_id = ? AND delivered_at IS NULL
             AND public_chapter_id IN (SELECT value FROM json_each(?))
     `);
+    // Rows are inserted in playback order, so the row id is both the cursor and the order. Qualified,
+    // as a bare `id` here would mean the `public_chapter_id AS id` output column.
     const listFiles = database.prepare(`
-        SELECT public_chapter_id AS id, chapter_index AS i, part_index AS p, title AS t,
-            duration_seconds AS d, size_bytes AS b
-        FROM watch_chapters
-        WHERE job_internal_id = ?
-        ORDER BY chapter_index, part_index
+        SELECT c.id AS cursor, c.public_chapter_id AS id, c.chapter_index AS i, c.part_index AS p,
+            c.title AS t, c.duration_seconds AS d, c.size_bytes AS b
+        FROM watch_chapters c
+        WHERE c.job_internal_id = ? AND c.id > ?
+        ORDER BY c.id
     `);
 
-    // Only while the book's files are held: a ready, unexpired job.
+    // Only while the book's files are held: a ready, unexpired job the watch has not acknowledged
+    // (an acknowledged book whose purge failed stays ready until cleanup retries it).
     const findHeldFile = database.prepare(`
         SELECT c.relative_path FROM watch_chapters c
         JOIN jobs j ON j.internal_id = c.job_internal_id
         WHERE c.public_chapter_id = ? AND c.device_id = ? AND j.watch_device_id = c.device_id
-            AND j.status = 'ready' AND j.expires_at > ?
+            AND j.status = 'ready' AND j.expires_at > ? AND NOT ${WATCH_BOOK_DELIVERED}
     `);
 
     const jobs = createJobRepository(database);
@@ -321,12 +320,13 @@ export const createWatchLibrary = (
         },
 
         /**
-         * `GET /api/watch/library`: the device's books, `page` being the offset a previous page
-         * returned as `next`.
+         * `GET /api/watch/library`: the device's books, oldest first, after `cursor` (0 for the
+         * first page, then the `next` a previous page returned).
          */
-        listLibrary(device: WatchDevice, page: number, now = new Date()) {
+        listLibrary(device: WatchDevice, cursor: number, now = new Date()) {
             const books = (
-                listBooks.all(device.id) as {
+                listBooks.all(device.id, cursor) as {
+                    cursor: number;
                     id: string;
                     title: string;
                     author: string | null;
@@ -336,29 +336,34 @@ export const createWatchLibrary = (
                     files: number;
                 }[]
             ).map((book) => ({
-                id: book.id,
-                t: clip(book.title),
-                a: clip(book.author),
-                s: bookStatus(book, now),
-                n: book.files
+                cursor: book.cursor,
+                item: {
+                    id: book.id,
+                    t: clip(book.title),
+                    a: clip(book.author),
+                    s: bookStatus(book, now),
+                    n: book.files
+                }
             }));
-            const {page: b, next} = paginate(books, page);
+            const {page: b, next} = paginate(books);
 
             return {b, next};
         },
 
         /**
-         * `GET /api/watch/books/:bookId/chapters`: one book's files in playback order, or null when
-         * the book is not this device's (a 404, so book ids cannot be probed).
+         * `GET /api/watch/books/:bookId/chapters`: one book's files in playback order after `cursor`
+         * (as for the library), or null when the book is not this device's (a 404, so book ids
+         * cannot be probed).
          */
-        listChapters(device: WatchDevice, bookId: string, page: number) {
+        listChapters(device: WatchDevice, bookId: string, cursor: number) {
             const book = findBook.get(bookId, device.id) as BookRow | undefined;
             if (!book) {
                 return null;
             }
 
             const files = (
-                listFiles.all(book.internal_id) as {
+                listFiles.all(book.internal_id, cursor) as {
+                    cursor: number;
                     id: string;
                     i: number;
                     p: number;
@@ -366,8 +371,11 @@ export const createWatchLibrary = (
                     d: number;
                     b: number;
                 }[]
-            ).map((file) => ({...file, t: clip(file.t)!}));
-            const {page: c, next} = paginate(files, page);
+            ).map(({cursor: fileCursor, ...file}) => ({
+                cursor: fileCursor,
+                item: {...file, t: clip(file.t)!}
+            }));
+            const {page: c, next} = paginate(files);
 
             return {c, next};
         },
@@ -424,7 +432,15 @@ export const createWatchLibrary = (
             markDelivered.run(now.toISOString(), book.internal_id, JSON.stringify(chapterIds));
             const updated = findBook.get(bookId, device.id) as BookRow;
             if (updated.delivered) {
-                await purgeHeldBook(book.internal_id, now);
+                // The acknowledgement is stored and the audio no longer served, so a failed purge
+                // is cleanup's to retry, not an error for the watch.
+                try {
+                    await purgeHeldBook(book.internal_id, now);
+                } catch (error) {
+                    console.warn("Purge failed for an acknowledged watch book", {
+                        error: String(error)
+                    });
+                }
             }
 
             return {s: bookStatus(updated, now)};

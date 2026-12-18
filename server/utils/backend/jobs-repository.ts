@@ -150,11 +150,22 @@ const WATCH_BOOK_DROPPED = `j.watch_device_id IS NOT NULL AND (
     )
 )`;
 
+// A watch-bound job (`j`) whose book the watch has acknowledged: it confirmed every one of its files.
+export const WATCH_BOOK_DELIVERED = `(
+    SELECT COUNT(*) > 0 AND COUNT(c.delivered_at) = COUNT(*)
+    FROM watch_chapters c WHERE c.job_internal_id = j.internal_id
+)`;
+
 export const createJobRepository = (database: Database.Database) => {
     const history = createUploadHistoryRepository(database);
     const getByPublicIdStatement = database.prepare("SELECT * FROM jobs WHERE public_job_id = ?");
     const getByInternalIdStatement = database.prepare("SELECT * FROM jobs WHERE internal_id = ?");
     return {
+        /** Runs `work` in one SQLite transaction: a throw, or a crash, commits none of it. */
+        transaction<T>(work: () => T): T {
+            return database.transaction(work)();
+        },
+
         createJob(input: CreateJobInput) {
             database
                 .prepare(
@@ -869,13 +880,15 @@ export const createJobRepository = (database: Database.Database) => {
         },
 
         /**
-         * Ready watch books nothing will fetch any more: removed from the watch, or on a forgotten
-         * watch. The purge normally happens at once; this is how cleanup retries one that failed.
+         * Ready watch books nothing will fetch any more: removed from the watch, on a forgotten
+         * watch, or acknowledged. The purge normally happens at once; this is how cleanup retries
+         * one that failed.
          */
         listDroppedReadyWatchJobs(): JobRecord[] {
             const rows = database
                 .prepare(
-                    `SELECT j.* FROM jobs j WHERE j.status = 'ready' AND ${WATCH_BOOK_DROPPED}`
+                    `SELECT j.* FROM jobs j WHERE j.status = 'ready'
+                        AND (${WATCH_BOOK_DROPPED} OR ${WATCH_BOOK_DELIVERED})`
                 )
                 .all() as Array<Record<string, unknown>>;
 
@@ -1027,7 +1040,10 @@ export const createJobRepository = (database: Database.Database) => {
             );
         },
 
-        /** Replaces a job's watch file rows, so a reprocessed job never lists a file twice. */
+        /**
+         * Replaces a job's watch file rows, so a reprocessed job never lists a file twice. Callers
+         * pass them in playback order: the watch's chapter list pages by row id.
+         */
         recordWatchChapters: database.transaction(
             (internalId: string, deviceId: number, chapters: WatchChapterInput[]) => {
                 database
@@ -1122,23 +1138,24 @@ export const createJobRepository = (database: Database.Database) => {
         },
 
         /**
-         * Drops the file rows (chapter titles) of a purged book the watch never fully confirmed:
-         * its files are gone, so the rows describe nothing. A delivered book keeps its rows,
-         * because the watch's library mirrors them.
+         * Drops the file rows (chapter titles) of every expired book the watch never fully
+         * confirmed: its files are gone, so the rows describe nothing. A delivered book keeps its
+         * rows, because the watch's library mirrors them. Covers the book just purged and any an
+         * interrupted purge left behind.
          */
-        deleteUndeliveredWatchChapters(internalId: string) {
+        deleteUndeliveredWatchChapters() {
             database
                 .prepare(
                     `
                     DELETE FROM watch_chapters
-                    WHERE job_internal_id = ?
-                        AND EXISTS (
-                            SELECT 1 FROM watch_chapters
-                            WHERE job_internal_id = ? AND delivered_at IS NULL
-                        )
+                    WHERE job_internal_id IN (
+                        SELECT c.job_internal_id FROM watch_chapters c
+                        JOIN jobs j ON j.internal_id = c.job_internal_id
+                        WHERE c.delivered_at IS NULL AND j.status = 'expired'
+                    )
                 `
                 )
-                .run(internalId, internalId);
+                .run();
         },
 
         recordHistoryInspection: history.recordInspection,

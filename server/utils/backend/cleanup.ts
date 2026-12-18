@@ -106,13 +106,16 @@ export const purgeJob = async (
     }
 
     await cleanupJobFiles(storageRoot, job.internalId);
-    if (!jobs.markExpired(job.internalId, now)) {
-        return false;
-    }
+    // One transaction, so a crash cannot leave an expired book with its chapter titles.
+    return jobs.transaction(() => {
+        if (!jobs.markExpired(job.internalId, now)) {
+            return false;
+        }
 
-    jobs.releaseStorageReservation(job.internalId, now);
-    jobs.deleteUndeliveredWatchChapters(job.internalId);
-    return true;
+        jobs.releaseStorageReservation(job.internalId, now);
+        jobs.deleteUndeliveredWatchChapters();
+        return true;
+    });
 };
 
 /**
@@ -154,7 +157,10 @@ export const runCleanup = async (
     jobs.expirePendingEmails(now);
     jobs.releaseExpiredStorageReservations(now);
     jobs.purgeBrowserDownloadGrants(now, grantUsedBefore);
-    // Dropped watch books are normally purged at once; listing them here retries a failed purge.
+    // Chapter titles of any expired book a purge did not get to drop (one interrupted mid-way).
+    jobs.deleteUndeliveredWatchChapters();
+    // Dropped and acknowledged watch books are normally purged at once; listing them here retries
+    // a failed purge.
     const expiredJobs = [...jobs.listExpiredReadyJobs(now), ...jobs.listDroppedReadyWatchJobs()];
 
     for (const job of expiredJobs) {

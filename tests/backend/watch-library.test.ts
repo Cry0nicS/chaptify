@@ -4,6 +4,7 @@ import {Buffer} from "node:buffer";
 import {access, mkdir, readFile, writeFile} from "node:fs/promises";
 import {dirname, join} from "node:path";
 import {describe, expect, it, vi} from "vitest";
+import {purgeJob, runCleanup} from "../../server/utils/backend/cleanup";
 import {toPublicJobStatus} from "../../server/utils/backend/database";
 import {createWatchLibrary} from "../../server/utils/backend/watch-library";
 import {createRepository, makeConfig, registerBackendTestHooks} from "./helpers";
@@ -712,5 +713,109 @@ describe("watch library: reading", () => {
         await expect(
             access(join(storageRoot, "jobs", jobs.findByPublicId(fine)!.internalId))
         ).rejects.toThrow();
+    });
+
+    it("skips no book when one from an earlier page is removed or a new one added between reads", async () => {
+        const {jobs, library, device} = await setUp();
+        // About 1 KB per book, so a page holds three.
+        const books = Array.from({length: 13}, () =>
+            addBook(jobs, device.id, "failed", {title: "📚".repeat(255)})
+        );
+
+        const first = library.listLibrary(device, 0, now);
+        await library.removeBook(device, first.b[0]!.id, now);
+        const added = addBook(jobs, device.id, "failed");
+        const listed = first.b.map((book) => book.id);
+        let cursor = first.next;
+        while (cursor !== null) {
+            const page = library.listLibrary(device, cursor, now);
+            expect(page.next).not.toBe(cursor);
+            listed.push(...page.b.map((book) => book.id));
+            cursor = page.next;
+        }
+
+        expect(listed).toEqual([...books, added]);
+    });
+
+    it("stops serving and counting an acknowledged book whose purge failed, until cleanup purges it", async () => {
+        const {storageRoot, database, jobs, library, device} = await setUp({
+            watchMaxPendingBooks: 1
+        });
+        const book = addBook(jobs, device.id, "ready", {files: 1});
+        const [file] = await writeFiles(storageRoot, jobs, book);
+        const {internalId, outputPath} = jobs.findByPublicId(book)!;
+        // Unexpired whatever the clock says, and a path outside the storage root fails the purge.
+        const setJob = database.prepare(
+            "UPDATE jobs SET expires_at = '2999-01-01T00:00:00.000Z', output_path = ? WHERE internal_id = ?"
+        );
+        setJob.run(join(storageRoot, "..", "outside"), internalId);
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+        expect(await library.acknowledgeBook(device, book, [file!.chapterId], now)).toEqual({
+            s: "delivered"
+        });
+        expect(warn).toHaveBeenCalledTimes(1);
+        warn.mockRestore();
+        expect(jobs.findByPublicId(book)?.status).toBe("ready");
+        expect(await library.openChapterAudio(device, file!.chapterId, now)).toBeNull();
+        expect(() =>
+            library.checkLinkCode(library.issueLinkCode(device, now).code, now)
+        ).not.toThrow();
+
+        setJob.run(outputPath, internalId);
+        await runCleanup(makeConfig(storageRoot), jobs);
+
+        expect(jobs.findByPublicId(book)?.status).toBe("expired");
+        await expect(access(join(storageRoot, file!.relativePath))).rejects.toThrow();
+        expect(library.listLibrary(device, 0, now).b).toMatchObject([{id: book, s: "delivered"}]);
+    });
+
+    it("expires a book and drops its chapter titles together, and cleanup drops ones left behind", async () => {
+        const {storageRoot, jobs, library, device} = await setUp();
+        const interrupted = addBook(jobs, device.id, "ready", {files: 1});
+        const leftBehind = addBook(jobs, device.id, "ready", {files: 2});
+        const delivered = addBook(jobs, device.id, "ready", {files: 1});
+        const [deliveredFile] = jobs.listWatchChapters(jobs.findByPublicId(delivered)!.internalId);
+        await library.acknowledgeBook(device, delivered, [deliveredFile!.chapterId], now);
+
+        // A crash between expiring the job and dropping its rows rolls both back.
+        const crash = vi
+            .spyOn(jobs, "deleteUndeliveredWatchChapters")
+            .mockImplementationOnce(() => {
+                throw new Error("crash");
+            });
+        await expect(
+            purgeJob(storageRoot, jobs, jobs.findByPublicId(interrupted)!, now.toISOString())
+        ).rejects.toThrow("crash");
+        crash.mockRestore();
+        expect(jobs.findByPublicId(interrupted)?.status).toBe("ready");
+        expect(library.listChapters(device, interrupted, 0)!.c).toHaveLength(1);
+
+        // The state such a crash left before the two steps shared a transaction.
+        jobs.markExpired(jobs.findByPublicId(leftBehind)!.internalId, now.toISOString());
+        await runCleanup(makeConfig(storageRoot), jobs);
+
+        expect(library.listChapters(device, leftBehind, 0)).toEqual({c: [], next: null});
+        expect(library.listChapters(device, delivered, 0)!.c).toHaveLength(1);
+    });
+
+    it("acknowledges a 1,001-file book in batches of 100, purging it with the last batch", async () => {
+        const {jobs, library, device} = await setUp();
+        const book = addBook(jobs, device.id, "ready", {files: 1_001});
+        const {internalId} = jobs.findByPublicId(book)!;
+        const ids = jobs.listWatchChapters(internalId).map((row) => row.chapterId);
+
+        for (let start = 0; start < ids.length; start += 100) {
+            const result = await library.acknowledgeBook(
+                device,
+                book,
+                ids.slice(start, start + 100),
+                now
+            );
+            expect(result).toEqual({s: start + 100 < ids.length ? "ready" : "delivered"});
+        }
+
+        expect(jobs.findByPublicId(book)?.status).toBe("expired");
+        expect(jobs.listWatchChapters(internalId)).toHaveLength(1_001);
     });
 });

@@ -17,9 +17,14 @@ export const requireWatchDevice = (event: H3Event, watch: WatchLibrary): WatchDe
     return device;
 };
 
-const pageQuerySchema = z.object({page: z.coerce.number().int().min(0).max(1_000_000).default(0)});
+const pageQuerySchema = z.object({
+    page: z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).default(0)
+});
 
-/** The `?page=` offset of a paginated watch route (the `next` of the previous page), or a 400. */
+/**
+ * The `?page=` cursor of a paginated watch route: absent or 0 for the first page, then the `next`
+ * of the previous page, an opaque row id. Anything else is a 400.
+ */
 export const readWatchPage = (event: H3Event): number => {
     const parsed = pageQuerySchema.safeParse(getQuery(event));
 

@@ -249,11 +249,11 @@ describe("watch routes: bearer gate", () => {
 
 describe("watch routes: paging and limits", () => {
     it.each(["/api/watch/library", "/api/watch/books/some-book/chapters"])(
-        "%s rejects a page that is not a small whole number",
+        "%s rejects a page cursor that is not a safe whole number",
         async (path) => {
             const {token} = await setUp();
 
-            for (const page of ["abc", "-1", "1.5", "1000001", "1e9"]) {
+            for (const page of ["abc", "-1", "1.5", "9007199254740992"]) {
                 expect((await call("GET", `${path}?page=${page}`, {token})).status).toBe(400);
             }
         }

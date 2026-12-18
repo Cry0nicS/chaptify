@@ -35,7 +35,7 @@ The storage root must be writable by both API and worker. It is never served sta
   An optional `watchCode` (the code a watch shows) links the job to that watch. The code is claimed
   in the same transaction that creates the job. A malformed, unknown, expired or used code fails with
   `400 WATCH_CODE_INVALID`; a watch already holding `NUXT_WATCH_MAX_PENDING_BOOKS` queued,
-  processing or ready books it has not removed fails with `409 WATCH_LIBRARY_FULL`. Both take the normal abort path
+  processing or ready books it has neither removed nor acknowledged fails with `409 WATCH_LIBRARY_FULL`. Both take the normal abort path
   (partial file deleted, reservation released) and leave the code unclaimed. A watch-bound job is
   processed into MP3 files for the watch instead of a ZIP (see
   [Watch-bound jobs](#watch-bound-jobs)). The API accepts a `watchCode` whatever
@@ -105,14 +105,17 @@ The storage root must be writable by both API and worker. It is never served sta
   the watch confirmed every file has no rows left and returns an empty list. Another watch's book
   is a `404`.
 - `GET /api/watch/chapters/:chapterId/audio` (bearer) streams the file as `audio/mpeg` with its exact
-  `Content-Length`, as often as asked while the book is `ready`; otherwise, or for another watch's
-  file, a `404`. Limited per watch (`NUXT_WATCH_AUDIO_RATE_LIMIT` files per hour, `429` beyond),
+  `Content-Length`, as often as asked while the book is `ready` and not yet acknowledged; otherwise,
+  or for another watch's file, a `404`. Limited per watch (`NUXT_WATCH_AUDIO_RATE_LIMIT` files per hour, `429` beyond),
   not by the per-IP download limit.
 - `POST /api/watch/books/:bookId/synced` (bearer, body `{chapterIds: [...]}`) marks those files
   delivered and returns `{s}`, the book's status. Once every file is delivered the book is purged
   like `POST /api/jobs/:jobId/delete` (files removed, job `expired`) and stays listed as
-  `delivered` with its `watch_chapters` rows, so the watch keeps its copy. Idempotent; another
-  watch's book is a `404`.
+  `delivered` with its `watch_chapters` rows, so the watch keeps its copy. Acknowledgements add up,
+  so the watch can confirm a long book in batches; the batch that completes it triggers the purge.
+  From that moment the audio route answers `404` and the book stops counting against
+  `NUXT_WATCH_MAX_PENDING_BOOKS`, even if the file deletion fails (the answer is still `delivered`,
+  and cleanup retries the purge). Idempotent; another watch's book is a `404`.
 - `POST /api/watch/books/:bookId/remove` (bearer) drops the book from the library, deletes its
   `watch_chapters` rows (chapter titles, sizes, paths) and purges its files if still held. A queued
   book leaves the queue first and ends as `expired`, never `failed`; a book still processing is
@@ -121,7 +124,12 @@ The storage root must be writable by both API and worker. It is never served sta
   copy only after a `200`, so success must stay a `200`.
 
 Watch list pages are cut by size, not item count: each stays under 4 KB (titles and authors are
-clipped to 255 characters). `page` is an offset; pass the previous page's `next` until it is `null`.
+clipped to 255 characters). `page` is a cursor, not an offset: omit it or send `0` for the first
+page, then send the previous page's `next` unchanged until it is `null` (`next` is always present).
+`next` is an opaque positive integer (the row id of the page's last item; the library is ordered
+by job row id, oldest first, a book's files by file row id, which is playback order), so a book
+removed or added between two page reads never makes another one skipped or listed twice. A
+`page` that is not a whole number from 0 to 2^53 − 1 is a `400`.
 
 Every bearer-authenticated watch route answers a missing, unknown or revoked token with a bare
 `401`, which never says which of the three it was. A watch whose row cleanup has deleted gets the
@@ -271,8 +279,9 @@ With the switch on, the form normalises the code in the browser (upper case, spa
 removed) and refuses, before anything is sent, a code that is not 6 characters from the watch
 alphabet (no 0, 1, I, L or O). It then calls `POST /api/watch-codes/check` before the upload
 starts. `400 WATCH_CODE_INVALID` and `409 WATCH_LIBRARY_FULL` stop the upload and are shown to the
-user; `204`, `429` and a network failure let the upload go ahead, because the server checks again
-when it creates the job. With a code entered, the output format choice is disabled (a watch always
+user. Only `204` lets the upload start: a `429`, a timeout (10 seconds), a network failure or any
+other error also stops it, with a message asking the user to submit again, so no audio is sent
+before the code has passed the check. The server still claims the code when it creates the job. With a code entered, the output format choice is disabled (a watch always
 gets MP3) and the form says the book is kept until the watch has collected it, for up to 7 days.
 Those 7 days are fixed text matching the default of `NUXT_WATCH_RETENTION_HOURS`, not read from the
 setting.
@@ -408,9 +417,10 @@ upload files and orphan job directories are removed best-effort; a directory lef
 that is already `expired` counts as an orphan too, so a purge whose file deletion failed cannot
 leak files.
 
-For watch books, cleanup also purges ready books that were removed or whose watch was forgotten.
-That purge normally happens in the request itself; cleanup is the retry for one that failed. It
-then deletes the link codes and device rows nothing needs any more, by the rules in
+For watch books, cleanup also purges ready books that were removed, acknowledged, or whose watch
+was forgotten. That purge normally happens in the request itself; cleanup is the retry for one that
+failed. A purge expires the job and drops the `watch_chapters` rows of an unconfirmed book in one
+transaction, and each pass also drops such rows of any book already `expired`. It then deletes the link codes and device rows nothing needs any more, by the rules in
 [Watch devices and link codes](#watch-devices-and-link-codes). Job rows are never deleted, so a
 delivered watch book that has not been removed stays in the watch's library.
 
