@@ -31,19 +31,25 @@ library does not delete. They play as before, and Remove deletes them without as
 
 A sync run (`source/sync-delegate.mc`, a `Communications.SyncDelegate`):
 
-1. Reads every page of `GET /api/watch/library`. If any page fails, the run ends and nothing on the
-   watch changes.
-2. Mirrors the library: books no longer listed lose their record, and any cached file no record
-   holds is deleted.
-3. For each `ready` book, fetches its chapter list (each file's id, position and size).
-4. Downloads each of those books' missing files one at a time, in playback order, recording each
-   file as it lands. An interrupted sync resumes after the last recorded file.
-5. Acknowledges each book once every file is held (`POST /api/watch/books/:bookId/synced`), which
-   lets the server purge it. A failed acknowledgement is retried by the next sync.
+1. Reads every page of `GET /api/watch/library`, sending each page's `next` cursor back unchanged.
+   A page that fails, has no `next` key, or gives back the cursor it was asked for ends the run, and
+   nothing on the watch changes.
+2. Mirrors the library: books no longer listed lose their record, each record drops the files that
+   are no longer in the media cache (the system can evict them, the user can clear them), and any
+   cached file no record holds is deleted. A `ready` book keeps only the files before the first
+   missing one, which download again; other books keep every file still there.
+3. Then one `ready` book at a time: fetches its chapter list page by page, keeping only each file's
+   id, size and position, and downloads its missing files one at a time, in playback order,
+   recording each file as it lands. An interrupted sync resumes after the last recorded file.
+4. Acknowledges the book once every file is held (`POST /api/watch/books/:bookId/synced`), 100
+   file ids per request, after checking again that every file is still in the media cache. The
+   server purges the book once the last id arrives. A failed request stops the book's
+   acknowledgement and the next sync sends it again; only the last request's answer can mark the
+   book delivered on the watch. The book's plan is let go before the next book starts.
 
 Files are ordered by chapter index, then part index, before they download. Progress is the share of
-the run's bytes that has arrived, not of its files. Books listed as `preparing`, `failed` or
-`expired` are skipped.
+the run's books that is done, the current one counted by the share of its bytes that has arrived.
+Books listed as `preparing`, `failed` or `expired` are skipped.
 
 When a sync runs. **Sync now** always starts one. The system may also start one on its own (not
 proven on real firmware, so the website tells the user to choose Sync now); it first asks the app

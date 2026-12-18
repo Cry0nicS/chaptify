@@ -82,3 +82,22 @@ function theIteratorOffersNothingOnceItsFilesAreDeleted(logger as Logger) as Boo
     Test.assert(next == null);
     return true;
 }
+
+(:test)
+function aLibraryPageThatIsNotAFullReadLeavesTheBooksOnTheWatch(logger as Logger) as Boolean {
+    var kept = TestStorage.keep();
+    var requested = Storage.getValue(SyncDelegate.REQUESTED_KEY);
+    Storage.setValue(Library.IDS_KEY, ["test_a"]);
+    Library.save("test_a", TestStorage.book("delivered", 2, [1, 2]));
+    // No `next`, then a `next` that asks for the first page again: each ends the run as failed.
+    new SyncDelegate().onLibraryPage(200, {"b" => []});
+    new SyncDelegate().onLibraryPage(200, {"b" => [], "next" => 0});
+    var ids = Library.ids();
+    var record = Library.get("test_a");
+    Storage.setValue(SyncDelegate.REQUESTED_KEY, requested);
+    TestStorage.restore(kept, ["test_a"]);
+
+    Test.assertEqual(1, ids.size());
+    Test.assert(record != null);
+    return true;
+}

@@ -87,17 +87,28 @@ function describeShowsWhyABookIsNotPlayableYet(logger as Logger) as Boolean {
 }
 
 (:test)
-function orderSortsFilesByChapterThenPart(logger as Logger) as Boolean {
-    var files = Library.order(
+function insertKeepsAPlanInPlaybackOrderPageByPage(logger as Logger) as Boolean {
+    var plan = [[], [], [], []] as Array<Array>;
+    // Two pages, the second holding a file that plays between two of the first's.
+    var pages = [
         [
             {"id" => "c2p1", "i" => 2, "p" => 1, "b" => 4096},
-            {"id" => "c0p0", "i" => 0, "p" => 0, "b" => 977000},
+            {"id" => "c0p0", "i" => 0, "p" => 0, "b" => 977000}
+        ],
+        [
             {"id" => "c2p0", "i" => 2, "p" => 0, "b" => 57600000},
             {"id" => "c1p0", "i" => 1, "p" => 0, "b" => 100}
-        ] as Array<Dictionary>
-    );
-    var ids = files[0];
-    var sizes = files[1];
+        ]
+    ];
+
+    for (var i = 0; i < pages.size(); i++) {
+        for (var j = 0; j < pages[i].size(); j++) {
+            Library.insert(plan, pages[i][j] as Dictionary);
+        }
+    }
+
+    var ids = plan[0] as Array<String>;
+    var sizes = plan[1] as Array<Number>;
 
     Test.assertEqual(4, ids.size());
     Test.assertEqual("c0p0", ids[0]);
@@ -109,7 +120,35 @@ function orderSortsFilesByChapterThenPart(logger as Logger) as Boolean {
     Test.assertEqual(1, sizes[1]);
     Test.assertEqual(56251, sizes[2]);
     Test.assertEqual(5, sizes[3]);
-    Test.assertEqual(0, Library.order([] as Array<Dictionary>)[0].size());
+    return true;
+}
+
+(:test)
+function reconcileDropsTheRefsOfFilesNoLongerInTheCache(logger as Logger) as Boolean {
+    var cached = {1 => true, 2 => true, 4 => true} as Dictionary<Number, Boolean>;
+    var ready = TestStorage.book("ready", 5, [1, 2, 3, 4]);
+    var readyChanged = Library.reconcile(ready, cached);
+    var delivered = TestStorage.book("delivered", 4, [1, 2, 3, 4]);
+    var deliveredChanged = Library.reconcile(delivered, cached);
+    var whole = TestStorage.book("ready", 2, [1, 2]);
+    var wholeChanged = Library.reconcile(whole, cached);
+    // The real media cache holds none of these.
+    var gone = TestStorage.book("ready", 2, [2000000001, 2000000002]);
+    var goneChanged = Library.reconcile(gone, Library.cachedIds());
+
+    // File 3 was evicted: a ready book downloads it and everything after it again, so it is
+    // never acknowledged, and its refs still line up with its files.
+    Test.assert(readyChanged);
+    Test.assertEqual(2, Library.held(ready).size());
+    Test.assertEqual(:download, Library.action("ready", 5, Library.held(ready).size()));
+    // A book the server no longer holds keeps every file that is still there.
+    Test.assert(deliveredChanged);
+    Test.assertEqual(3, Library.held(delivered).size());
+    Test.assertEqual(4, Library.held(delivered)[2]);
+    Test.assert(!wholeChanged);
+    Test.assertEqual(2, Library.held(whole).size());
+    Test.assert(goneChanged);
+    Test.assertEqual(0, Library.held(gone).size());
     return true;
 }
 

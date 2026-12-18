@@ -84,7 +84,7 @@ function syncErrorsFitTheOneLineTheSyncScreenShows(logger as Logger) as Boolean 
 }
 
 (:test)
-function parseLibraryPageReadsBooksAndTheNextOffset(logger as Logger) as Boolean {
+function parseLibraryPageReadsBooksAndTheNextCursor(logger as Logger) as Boolean {
     var page =
         WatchApi.parseLibraryPage(200, {
             "b" => [
@@ -92,7 +92,7 @@ function parseLibraryPageReadsBooksAndTheNextOffset(logger as Logger) as Boolean
                 {"id" => "job_2", "t" => "Emma", "a" => null, "s" => "preparing", "n" => 0}
             ],
             "next" => 2
-        }) as WatchApi.Page;
+        }, 0) as WatchApi.Page;
 
     var books = page[:items] as Array<Dictionary>;
     Test.assertEqual(2, books.size());
@@ -100,6 +100,11 @@ function parseLibraryPageReadsBooksAndTheNextOffset(logger as Logger) as Boolean
     Test.assertEqual(12, books[0]["n"] as Number);
     Test.assertEqual("preparing", books[1]["s"] as String);
     Test.assertEqual(2, page[:next]);
+    // An opaque cursor, sent back unchanged: it need not grow or count anything.
+    var last = WatchApi.parseLibraryPage(200, {"b" => [], "next" => null}, 9000) as WatchApi.Page;
+    Test.assert(last[:next] == null);
+    var back = WatchApi.parseLibraryPage(200, {"b" => [], "next" => 7}, 9000) as WatchApi.Page;
+    Test.assertEqual(7, back[:next]);
     return true;
 }
 
@@ -107,13 +112,47 @@ function parseLibraryPageReadsBooksAndTheNextOffset(logger as Logger) as Boolean
 function parseLibraryPageRejectsFailuresAndMalformedBooks(logger as Logger) as Boolean {
     var good = {"id" => "job_1", "t" => "Dune", "a" => null, "s" => "ready", "n" => 3};
 
-    Test.assert(WatchApi.parseLibraryPage(401, {"statusCode" => 401}) == null);
-    Test.assert(WatchApi.parseLibraryPage(-104, null) == null);
-    Test.assert(WatchApi.parseLibraryPage(200, "<html>captive portal</html>") == null);
-    Test.assert(WatchApi.parseLibraryPage(200, {"b" => [good], "next" => "2"}) == null);
+    Test.assert(WatchApi.parseLibraryPage(401, {"statusCode" => 401}, 0) == null);
+    Test.assert(WatchApi.parseLibraryPage(-104, null, 0) == null);
+    Test.assert(WatchApi.parseLibraryPage(200, "<html>captive portal</html>", 0) == null);
+    Test.assert(WatchApi.parseLibraryPage(200, {"b" => [good], "next" => "2"}, 0) == null);
     // One bad book fails the whole page: skipping it would delete that book from the watch.
     var bad = {"b" => [good, {"id" => "job_2"}], "next" => null};
-    Test.assert(WatchApi.parseLibraryPage(200, bad) == null);
+    Test.assert(WatchApi.parseLibraryPage(200, bad, 0) == null);
+    return true;
+}
+
+(:test)
+function parsePageRejectsABodyThatDoesNotEndOrMoveOn(logger as Logger) as Boolean {
+    // Read as the end of the list, an empty page without `next` would delete every book.
+    Test.assert(WatchApi.parseLibraryPage(200, {"b" => []}, 0) == null);
+    Test.assert(WatchApi.parseChaptersPage(200, {"c" => []}, 0) == null);
+    // The same cursor again would ask for the same page forever.
+    Test.assert(WatchApi.parseLibraryPage(200, {"b" => [], "next" => 5}, 5) == null);
+    Test.assert(WatchApi.parseChaptersPage(200, {"c" => [], "next" => 5}, 5) == null);
+    Test.assert(WatchApi.parseLibraryPage(200, {"b" => [], "next" => 0}, 0) == null);
+    Test.assert(WatchApi.parseLibraryPage(200, {"b" => [], "next" => -3}, 0) == null);
+    return true;
+}
+
+(:test)
+function batchSplitsAnAcknowledgementIntoHundreds(logger as Logger) as Boolean {
+    var ids = new Array<String>[250];
+
+    for (var i = 0; i < ids.size(); i++) {
+        ids[i] = "ch_" + i;
+    }
+
+    var first = WatchApi.batch(ids, 0);
+    var last = WatchApi.batch(ids, 200);
+
+    Test.assertEqual(100, first.size());
+    Test.assertEqual("ch_0", first[0]);
+    Test.assertEqual("ch_99", first[99]);
+    Test.assertEqual("ch_100", WatchApi.batch(ids, 100)[0]);
+    Test.assertEqual(50, last.size());
+    Test.assertEqual("ch_249", last[49]);
+    Test.assertEqual(3, WatchApi.batch(["a", "b", "c"], 0).size());
     return true;
 }
 
@@ -126,7 +165,7 @@ function parseChaptersPageReadsEachFilesIdAndPosition(logger as Logger) as Boole
                 {"id" => "ch_b", "i" => 1, "p" => 0, "t" => "One", "d" => 3600, "b" => 57600000}
             ],
             "next" => null
-        }) as WatchApi.Page;
+        }, 0) as WatchApi.Page;
 
     var chapters = page[:items] as Array<Dictionary>;
     Test.assertEqual(2, chapters.size());
@@ -134,12 +173,12 @@ function parseChaptersPageReadsEachFilesIdAndPosition(logger as Logger) as Boole
     Test.assertEqual(1, chapters[1]["i"] as Number);
     Test.assertEqual(0, chapters[1]["p"] as Number);
     Test.assert(page[:next] == null);
-    Test.assert(WatchApi.parseChaptersPage(200, {"c" => [{"i" => 0}], "next" => null}) == null);
+    Test.assert(WatchApi.parseChaptersPage(200, {"c" => [{"i" => 0}], "next" => null}, 0) == null);
     // Without its part index a file can't be put in order, and without its size not counted.
     var noPart = {"id" => "ch_a", "i" => 0, "b" => 977000};
     var noSize = {"id" => "ch_a", "i" => 0, "p" => 0};
-    Test.assert(WatchApi.parseChaptersPage(200, {"c" => [noPart], "next" => null}) == null);
-    Test.assert(WatchApi.parseChaptersPage(200, {"c" => [noSize], "next" => null}) == null);
-    Test.assert(WatchApi.parseChaptersPage(404, {"statusCode" => 404}) == null);
+    Test.assert(WatchApi.parseChaptersPage(200, {"c" => [noPart], "next" => null}, 0) == null);
+    Test.assert(WatchApi.parseChaptersPage(200, {"c" => [noSize], "next" => null}, 0) == null);
+    Test.assert(WatchApi.parseChaptersPage(404, {"statusCode" => 404}, 0) == null);
     return true;
 }

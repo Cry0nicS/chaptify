@@ -35,7 +35,8 @@ module WatchApi {
         send(path, {}, Communications.HTTP_REQUEST_METHOD_POST, token, callback);
     }
 
-    // One page of a paginated GET route; `page` is the previous page's `next`, 0 for the first.
+    // One page of a paginated GET route; `page` is the previous page's `next` cursor, sent back
+    // unchanged, or 0 for the first.
     function getPage(
         path as String,
         page as Number,
@@ -43,6 +44,17 @@ module WatchApi {
         callback as Callback
     ) as Void {
         send(path, {"page" => page}, Communications.HTTP_REQUEST_METHOD_GET, token, callback);
+    }
+
+    // The most chapter ids one acknowledgement carries (the server takes up to 1,000 and adds
+    // partial acknowledgements up).
+    const ACK_BATCH = 100;
+
+    // The chapter ids of the acknowledgement that starts at `from`.
+    function batch(chapterIds as Array<String>, from as Number) as Array<String> {
+        var to = from + ACK_BATCH;
+
+        return chapterIds.slice(from, to < chapterIds.size() ? to : chapterIds.size());
     }
 
     function acknowledge(
@@ -137,8 +149,8 @@ module WatchApi {
 
     // A GET /api/watch/library page: the books as the server sent them ({id, t, a, s, n}), or null
     // when any book is malformed, so a bad page can never read as a removed book.
-    function parseLibraryPage(responseCode as Number, data as Body) as Page? {
-        var page = parsePage(responseCode, data, "b");
+    function parseLibraryPage(responseCode as Number, data as Body, sent as Number) as Page? {
+        var page = parsePage(responseCode, data, "b", sent);
 
         if (page == null) {
             return null;
@@ -166,8 +178,8 @@ module WatchApi {
     // A GET /api/watch/books/:bookId/chapters page: each file's id, chapter index, part index and
     // size in bytes ({id, i, p, b}, as Library.order takes them), or null. The rest of each
     // chapter is in the downloaded file's tags.
-    function parseChaptersPage(responseCode as Number, data as Body) as Page? {
-        var page = parsePage(responseCode, data, "c");
+    function parseChaptersPage(responseCode as Number, data as Body, sent as Number) as Page? {
+        var page = parsePage(responseCode, data, "c", sent);
 
         if (page == null) {
             return null;
@@ -192,16 +204,27 @@ module WatchApi {
         return page;
     }
 
-    // The items under `key` and the `next` offset of a paginated 200 response, or null.
-    function parsePage(responseCode as Number, data as Body, key as String) as Page? {
-        if (responseCode != 200 || !(data instanceof Dictionary)) {
+    // The items under `key` and the `next` cursor of a paginated 200 response to the request that
+    // sent cursor `sent`, or null. `next` must be there: null on the last page, else a positive
+    // cursor other than `sent`. A body without it, or one that would ask for the same page again,
+    // is a failed read, never the end of a list that ends up deleting books.
+    function parsePage(
+        responseCode as Number,
+        data as Body,
+        key as String,
+        sent as Number
+    ) as Page? {
+        if (responseCode != 200 || !(data instanceof Dictionary) || !data.hasKey("next")) {
             return null;
         }
 
         var items = data[key];
         var next = data["next"];
 
-        if (!(items instanceof Array) || !(next == null || next instanceof Number)) {
+        if (
+            !(items instanceof Array) ||
+            !(next == null || (next instanceof Number && next > 0 && next != sent))
+        ) {
             return null;
         }
 

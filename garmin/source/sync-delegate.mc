@@ -6,23 +6,28 @@ import Toybox.Time;
 import Toybox.WatchUi;
 
 // A Wi-Fi sync run: read every library page, mirror it (Library.apply deletes unlisted books),
-// list the files of every ready book, then for each of them download its missing files one at a
-// time and acknowledge it once every file is held. A failed library read changes nothing on the
-// watch.
+// then for each ready book in turn list its files, download the missing ones one at a time and
+// acknowledge it once every file is held. Only one book's plan is in memory at a time. A failed
+// library read changes nothing on the watch.
 class SyncDelegate extends Communications.SyncDelegate {
     // Set by "Sync now", so that sync runs even when the watch is waiting for nothing.
     static const REQUESTED_KEY = "syncRequested";
 
     private var _token as String = "";
     private var _books as Array<Dictionary> = [];
-    // The books still to list, then the listed ones still to fetch: [book id, file ids, sizes].
+    // The cursor of the page request in flight, which its response must move on from.
+    private var _cursor as Number = 0;
+    // The books still to sync after the current one, and how many this run syncs.
     private var _queue as Array<String> = [];
-    private var _plans as Array<Array> = [];
+    private var _booksTotal as Number = 0;
     private var _bookId as String = "";
     private var _record as Library.Record = {};
-    private var _chapters as Array<Dictionary> = [];
+    // The current book's files while its pages arrive (see Library.insert), then its ids and sizes.
+    private var _plan as Array<Array> = [];
     private var _chapterIds as Array<String> = [];
     private var _sizes as Array<Number> = [];
+    // How many of the current book's ids the server has acknowledged in this run.
+    private var _acked as Number = 0;
     private var _kbToFetch as Number = 0;
     private var _kbFetched as Number = 0;
     private var _error as Number? = null;
@@ -65,7 +70,7 @@ class SyncDelegate extends Communications.SyncDelegate {
 
     function onStartSync() as Void {
         _token = Storage.getValue(WatchApi.TOKEN_KEY) as String;
-        WatchApi.getPage("/api/watch/library", 0, _token, method(:onLibraryPage));
+        getPage("/api/watch/library", 0, method(:onLibraryPage));
     }
 
     // Stopped by the user or the system: reported as a failure, never as a finished sync.
@@ -75,12 +80,21 @@ class SyncDelegate extends Communications.SyncDelegate {
         complete(WatchUi.loadResource(Rez.Strings.SyncStopped) as String);
     }
 
+    private function getPage(
+        path as String,
+        cursor as Number,
+        callback as WatchApi.Callback
+    ) as Void {
+        _cursor = cursor;
+        WatchApi.getPage(path, cursor, _token, callback);
+    }
+
     function onLibraryPage(responseCode as Number, data as WatchApi.Body) as Void {
         if (_stopped) {
             return;
         }
 
-        var page = WatchApi.parseLibraryPage(responseCode, data);
+        var page = WatchApi.parseLibraryPage(responseCode, data, _cursor);
 
         if (page == null) {
             finish(responseCode);
@@ -91,7 +105,7 @@ class SyncDelegate extends Communications.SyncDelegate {
         var next = page[:next];
 
         if (next != null) {
-            WatchApi.getPage("/api/watch/library", next, _token, method(:onLibraryPage));
+            getPage("/api/watch/library", next, method(:onLibraryPage));
             return;
         }
 
@@ -108,31 +122,30 @@ class SyncDelegate extends Communications.SyncDelegate {
         }
 
         _books = [];
-        listNextBook();
+        _booksTotal = _queue.size();
+        nextBook();
     }
 
-    // Every queued book is listed before any file downloads, so progress knows the total size.
-    // shortcut: all their file ids are in memory at once (about 5 kB per 100 files of 512 kB), fine
-    // at the server's 2 pending books; list one book at a time if that cap is raised a lot.
-    private function listNextBook() as Void {
+    // Starts on the next queued book, letting go of the previous one's plan first.
+    private function nextBook() as Void {
+        _plan = [];
+        _chapterIds = [];
+        _sizes = [];
+
         if (_queue.size() == 0) {
-            nextBook();
+            finish(_error);
             return;
         }
 
         _bookId = _queue[0];
         _queue = _queue.slice(1, null);
-        _chapters = [];
+        _record = Library.get(_bookId) as Library.Record;
+        _plan = [[], [], [], []];
         fetchChapters(0);
     }
 
-    private function fetchChapters(page as Number) as Void {
-        WatchApi.getPage(
-            "/api/watch/books/" + _bookId + "/chapters",
-            page,
-            _token,
-            method(:onChaptersPage)
-        );
+    private function fetchChapters(cursor as Number) as Void {
+        getPage("/api/watch/books/" + _bookId + "/chapters", cursor, method(:onChaptersPage));
     }
 
     function onChaptersPage(responseCode as Number, data as WatchApi.Body) as Void {
@@ -140,16 +153,21 @@ class SyncDelegate extends Communications.SyncDelegate {
             return;
         }
 
-        var page = WatchApi.parseChaptersPage(responseCode, data);
+        var page = WatchApi.parseChaptersPage(responseCode, data, _cursor);
 
         // The book is left out of this run; the failure is reported when the run ends.
         if (page == null) {
-            _error = responseCode;
-            listNextBook();
+            skipBook(responseCode);
             return;
         }
 
-        _chapters.addAll(page[:items] as Array<Dictionary>);
+        // Only each file's id, size and position stay; the rest of the page goes with `data`.
+        var chapters = page[:items] as Array<Dictionary>;
+
+        for (var i = 0; i < chapters.size(); i++) {
+            Library.insert(_plan, chapters[i]);
+        }
+
         var next = page[:next];
 
         if (next != null) {
@@ -157,33 +175,19 @@ class SyncDelegate extends Communications.SyncDelegate {
             return;
         }
 
-        var files = Library.order(_chapters);
-        var sizes = files[1];
-        _chapters = [];
+        _chapterIds = _plan[0] as Array<String>;
+        _sizes = _plan[1] as Array<Number>;
+        _plan = [];
 
         // Files download in playback order, so the held ones are always the first chapters.
-        var held = Library.held(Library.get(_bookId) as Library.Record).size();
+        _kbToFetch = 0;
+        _kbFetched = 0;
 
-        for (var i = held; i < sizes.size(); i++) {
-            _kbToFetch += sizes[i];
+        for (var i = Library.held(_record).size(); i < _sizes.size(); i++) {
+            _kbToFetch += _sizes[i];
         }
 
-        _plans.add([_bookId, files[0], sizes]);
-        listNextBook();
-    }
-
-    private function nextBook() as Void {
-        if (_plans.size() == 0) {
-            finish(_error);
-            return;
-        }
-
-        var plan = _plans[0];
-        _plans = _plans.slice(1, null);
-        _bookId = plan[0] as String;
-        _chapterIds = plan[1] as Array<String>;
-        _sizes = plan[2] as Array<Number>;
-        _record = Library.get(_bookId) as Library.Record;
+        _acked = 0;
         fetchNextFile();
     }
 
@@ -198,8 +202,25 @@ class SyncDelegate extends Communications.SyncDelegate {
                 method(:onFileProgress)
             );
         } else {
-            WatchApi.acknowledge(_token, _bookId, _chapterIds, method(:onAcknowledged));
+            acknowledgeNext();
         }
+    }
+
+    // Sends the next batch of ids, after checking that every held file is still in the media
+    // cache: one that went missing is downloaded again by the next sync, never acknowledged.
+    private function acknowledgeNext() as Void {
+        if (Library.reconcile(_record, Library.cachedIds())) {
+            Library.save(_bookId, _record);
+            skipBook(Communications.UNKNOWN_ERROR);
+            return;
+        }
+
+        WatchApi.acknowledge(
+            _token,
+            _bookId,
+            WatchApi.batch(_chapterIds, _acked),
+            method(:onAcknowledged)
+        );
     }
 
     // The SDK types `data` as a JSON body, but an audio download hands over a Media.ContentRef.
@@ -235,14 +256,27 @@ class SyncDelegate extends Communications.SyncDelegate {
             return;
         }
 
-        // A failed ack is retried by the next sync: every file is held, so it only acknowledges.
-        if (responseCode == 200 && data instanceof Dictionary && data["s"] instanceof String) {
-            _record["s"] = data["s"] as String;
-            Library.save(_bookId, _record);
-        } else {
-            _error = responseCode;
+        // A failed batch ends the book's acknowledgement; the next sync sends it all again, and the
+        // server keeps what it already took.
+        if (
+            responseCode != 200 ||
+            !(data instanceof Dictionary) ||
+            !(data["s"] instanceof String)
+        ) {
+            skipBook(responseCode);
+            return;
         }
 
+        _acked += WatchApi.ACK_BATCH;
+
+        if (_acked < _chapterIds.size()) {
+            acknowledgeNext();
+            return;
+        }
+
+        // Only the last batch's answer can say the book was delivered.
+        _record["s"] = data["s"] as String;
+        Library.save(_bookId, _record);
         nextBook();
     }
 
@@ -252,13 +286,14 @@ class SyncDelegate extends Communications.SyncDelegate {
         nextBook();
     }
 
-    // The share of this run's bytes that is on the watch, `currentKb` of them from the file that
-    // is downloading.
+    // The share of this run's books that is done, the current one counted by the share of its
+    // missing bytes that is on the watch, `currentKb` of them from the file that is downloading.
     private function reportProgress(currentKb as Number) as Void {
-        if (_kbToFetch > 0) {
-            var percent = (100 * (_kbFetched + currentKb)) / _kbToFetch;
-            Communications.notifySyncProgress(percent < 100 ? percent : 100);
-        }
+        var book = _kbToFetch > 0 ? (100 * (_kbFetched + currentKb)) / _kbToFetch : 0;
+        var done = _booksTotal - _queue.size() - 1;
+        Communications.notifySyncProgress(
+            (100 * done + (book < 100 ? book : 100)) / (_booksTotal > 0 ? _booksTotal : 1)
+        );
     }
 
     // The sync screen shows one clipped line, so a failure gets the short message and its code.

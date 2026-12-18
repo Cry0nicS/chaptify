@@ -149,11 +149,71 @@ module Library {
         Storage.setValue(IDS_KEY, kept as Array<Storage.ValueType>);
     }
 
-    // Mirrors the server library, then deletes the files no record holds any more. Only call it
-    // with a library that was read in full.
+    // Mirrors the server library, drops the refs of files no longer in the media cache, then
+    // deletes the files no record holds any more. Only call it with a library read in full.
     function apply(books as Array<Dictionary>) as Void {
         mirror(books);
+        var cached = cachedIds();
+        var ids = ids();
+
+        for (var i = 0; i < ids.size(); i++) {
+            var record = get(ids[i]);
+
+            if (record != null && reconcile(record, cached)) {
+                save(ids[i], record);
+            }
+        }
+
         prune();
+    }
+
+    // The ContentRef ids of the audio files in the media cache, which the system can evict from
+    // and the user can clear.
+    function cachedIds() as Dictionary<Number, Boolean> {
+        var cached = {} as Dictionary<Number, Boolean>;
+        // Declared non-null, but null when the cache is empty.
+        var iterator =
+            Media.getContentRefIter({:contentType => Media.CONTENT_TYPE_AUDIO}) as
+            Media.ContentRefIterator?;
+
+        if (iterator == null) {
+            return cached;
+        }
+
+        var ref = iterator.next() as Media.ContentRef?;
+
+        while (ref != null) {
+            cached[ref.getId() as Number] = true;
+            ref = iterator.next() as Media.ContentRef?;
+        }
+
+        return cached;
+    }
+
+    // Drops the record's refs whose file is not in `cached`, so a sync downloads it again and never
+    // acknowledges it. True when it dropped any. A ready book's refs line up with its files by
+    // position, so it keeps only those before the first gap (prune deletes the rest, which download
+    // again); any other book can't download, so it keeps every file still there.
+    // shortcut: one evicted file re-downloads the rest of a ready book; store each ref's position
+    // if evictions turn out to be common.
+    function reconcile(record as Record, cached as Dictionary<Number, Boolean>) as Boolean {
+        var refs = held(record);
+        var kept = [] as Array<Number>;
+
+        for (var i = 0; i < refs.size(); i++) {
+            if (cached.hasKey(refs[i])) {
+                kept.add(refs[i]);
+            } else if ("ready".equals(record["s"])) {
+                break;
+            }
+        }
+
+        if (kept.size() == refs.size()) {
+            return false;
+        }
+
+        record["r"] = kept;
+        return true;
     }
 
     // Listed books get their record (keeping the files already held); unlisted ones lose theirs,
@@ -297,39 +357,36 @@ module Library {
         return gone;
     }
 
-    // The ids and the sizes of a book's files ({id, i chapter index, p part index, b bytes}) in
-    // playback order. Sizes are in kB, so a library's total fits a Number. An insertion sort:
-    // Array.sort needs API 5 and books hold tens of files, not thousands.
-    function order(chapters as Array<Dictionary>) as [Array<String>, Array<Number>] {
-        var sorted = [] as Array<Dictionary>;
+    // Adds one file ({id, i chapter index, p part index, b bytes}) to a book's download plan, four
+    // arrays [ids, sizes in kB, chapter indexes, part indexes] kept in playback order, so a sync
+    // keeps only these of each chapter page. Sizes are in kB, so a book's total fits a Number. An
+    // insertion sort, which costs nothing when the server already sends the files in order.
+    function insert(plan as Array<Array>, chapter as Dictionary) as Void {
+        var index = chapter["i"] as Number;
+        var part = chapter["p"] as Number;
+        var item = [chapter["id"] as String, (chapter["b"] as Number) / 1024 + 1, index, part];
+        var at = plan[0].size();
+        var chapters = plan[2] as Array<Number>;
+        var parts = plan[3] as Array<Number>;
 
-        for (var i = 0; i < chapters.size(); i++) {
-            var chapter = chapters[i];
-            var at = sorted.size();
+        for (var k = 0; k < 4; k++) {
+            plan[k].add(item[k]);
+        }
 
-            while (at > 0 && comesBefore(chapter, sorted[at - 1])) {
-                at--;
+        while (
+            at > 0 &&
+            (index < chapters[at - 1] || (index == chapters[at - 1] && part < parts[at - 1]))
+        ) {
+            for (var k = 0; k < 4; k++) {
+                plan[k][at] = plan[k][at - 1];
             }
 
-            sorted = sorted.slice(0, at).add(chapter).addAll(sorted.slice(at, null));
+            at--;
         }
 
-        var ids = new Array<String>[sorted.size()];
-        var sizes = new Array<Number>[sorted.size()];
-
-        for (var i = 0; i < sorted.size(); i++) {
-            ids[i] = sorted[i]["id"] as String;
-            sizes[i] = (sorted[i]["b"] as Number) / 1024 + 1;
+        for (var k = 0; k < 4; k++) {
+            plan[k][at] = item[k];
         }
-
-        return [ids, sizes];
-    }
-
-    function comesBefore(a as Dictionary, b as Dictionary) as Boolean {
-        var ai = a["i"] as Number;
-        var bi = b["i"] as Number;
-
-        return ai < bi || (ai == bi && (a["p"] as Number) < (b["p"] as Number));
     }
 
     // What a sync does for a listed book: fetch its missing files, acknowledge it once every file
