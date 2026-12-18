@@ -13,12 +13,15 @@ export const useJobDeletion = () => {
     const isDeleting = ref(false);
     const deleted = ref(false);
     const deleteError = ref<string | null>(null);
+    // Bumped by resetDeletion, so a request still in flight from before "start over" changes nothing.
+    let generation = 0;
 
     const runDeletion = async (jobId: string, jobAccessToken: string): Promise<boolean> => {
         if (!import.meta.client || isDeleting.value || deleted.value) {
             return false;
         }
 
+        const started = generation;
         isDeleting.value = true;
         deleteError.value = null;
 
@@ -31,22 +34,29 @@ export const useJobDeletion = () => {
                 }
             );
             jobDeleteResponseSchema.parse(response);
-            deleted.value = true;
+            if (started === generation) {
+                deleted.value = true;
+            }
 
             return true;
         } catch (error) {
-            deleteError.value = toFrontendApiError(
-                error,
-                "The file could not be deleted."
-            ).guidance;
+            if (started === generation) {
+                deleteError.value = toFrontendApiError(
+                    error,
+                    "The file could not be deleted."
+                ).guidance;
+            }
 
             return false;
         } finally {
-            isDeleting.value = false;
+            if (started === generation) {
+                isDeleting.value = false;
+            }
         }
     };
 
     const resetDeletion = () => {
+        generation += 1;
         isDeleting.value = false;
         deleted.value = false;
         deleteError.value = null;

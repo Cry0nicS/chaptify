@@ -265,6 +265,11 @@ export const useJobWorkflow = () => {
 
         const {jobId} = workflow.value.job;
         const removed = await runDeletion(jobId, activeJobAccessToken.value);
+        if (activeJobId.value !== jobId) {
+            // The user started over while the request was out; it no longer belongs to this page.
+            return;
+        }
+
         if (removed) {
             stopPolling();
             return;

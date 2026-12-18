@@ -623,7 +623,7 @@ describe("watch code", () => {
         }
     });
 
-    it("stops the upload only on a definite verdict from the check route", async () => {
+    it("lets the upload start only when the check route passes the code", async () => {
         const post = vi.fn(async () => undefined);
 
         await expect(checkWatchCode("KNTJVM", post)).resolves.toBeNull();
@@ -653,20 +653,25 @@ describe("watch code", () => {
         expect(full?.guidance).toContain("Sync now");
         expect(full?.guidance).toContain("Wi‑Fi");
 
-        // A rate limit or a network failure must not block the upload: the server checks again.
-        await expect(
-            checkWatchCode("KNTJVM", async () => {
-                throw makeFetchError(429, {error: true, statusCode: 429, message: "Too Many"});
-            })
-        ).resolves.toBeNull();
-        await expect(
-            checkWatchCode("KNTJVM", async () => {
-                throw new TypeError("Failed to fetch");
-            })
-        ).resolves.toBeNull();
+        // No verdict (rate limit, network failure, server error) still stops the upload, retryably.
+        for (const failure of [
+            makeFetchError(429, {error: true, statusCode: 429, message: "Too Many"}),
+            new TypeError("Failed to fetch"),
+            makeFetchError(500, {error: true, statusCode: 500, message: "Server Error"})
+        ]) {
+            await expect(
+                checkWatchCode("KNTJVM", async () => {
+                    throw failure;
+                })
+            ).resolves.toEqual({
+                code: "NETWORK_ERROR",
+                message: "The watch code could not be checked.",
+                guidance: "Nothing was uploaded. Try again in a moment."
+            });
+        }
     });
 
-    it("gives the check a time limit, so a stalled one cannot hold the upload back", async () => {
+    it("gives the check a time limit, so a stalled one cannot hang the form", async () => {
         const fetch = vi.fn(async (_url: string, _options: {timeout?: number}) => undefined);
         vi.stubGlobal("$fetch", fetch);
 
@@ -677,16 +682,24 @@ describe("watch code", () => {
 });
 
 describe("deleting a ready job", () => {
-    it("shows that the files are already gone instead of an error", async () => {
+    /** A ready split job on the home page, with the status and deletion composables stubbed. */
+    const mountReadyFlow = async (runDeletion: () => Promise<boolean>) => {
         const job = ref<JobStatusResponse | null>(null);
+        const activeJobId = ref<string | null>("public-job-id-123456");
+        const activeJobAccessToken = ref<string | null>(
+            "browser-access-token-12345678901234567890"
+        );
         const deleteError = ref<string | null>(null);
         const startPolling = vi.fn();
         vi.stubGlobal("useRuntimeConfig", () => ({public: {watchDelivery: true}}));
         vi.stubGlobal("useJobUpload", useJobUpload);
         vi.stubGlobal("useJobStatus", () => ({
-            activeJobAccessToken: ref("browser-access-token-12345678901234567890"),
-            activeJobId: ref("public-job-id-123456"),
-            clearActiveJob: vi.fn(),
+            activeJobAccessToken,
+            activeJobId,
+            clearActiveJob: () => {
+                activeJobId.value = null;
+                activeJobAccessToken.value = null;
+            },
             isRecovering: ref(false),
             job,
             recoverActiveJob: vi.fn(),
@@ -694,15 +707,15 @@ describe("deleting a ready job", () => {
             stopPolling: vi.fn(),
             transientError: ref(null)
         }));
-        // What the server answers once the watch has collected the book: 404, so no deletion.
         vi.stubGlobal("useJobDeletion", () => ({
             isDeleting: ref(false),
             deleted: ref(false),
             deleteError,
             runDeletion: async () => {
-                deleteError.value = "Something went wrong.";
+                const removed = await runDeletion();
+                deleteError.value = removed ? null : "Something went wrong.";
 
-                return false;
+                return removed;
             },
             resetDeletion: vi.fn()
         }));
@@ -722,6 +735,41 @@ describe("deleting a ready job", () => {
             watchBound: true
         });
         await nextTick();
+
+        const unmount = () => {
+            scope.stop();
+            warn.mockRestore();
+            vi.unstubAllGlobals();
+        };
+
+        return {flow, job, activeJobId, deleteError, startPolling, unmount};
+    };
+
+    it("leaves a new upload alone when an old deletion fails after starting over", async () => {
+        let failDeletion: (removed: boolean) => void = () => {};
+        const {flow, activeJobId, startPolling, unmount} = await mountReadyFlow(
+            () =>
+                new Promise<boolean>((resolve) => {
+                    failDeletion = resolve;
+                })
+        );
+        const deletion = flow.deleteReadyJob();
+
+        flow.startOver();
+        failDeletion(false);
+        await deletion;
+
+        expect(startPolling).not.toHaveBeenCalled();
+        expect(activeJobId.value).toBeNull();
+        expect(flow.workflow.value).toEqual({status: "idle"});
+        unmount();
+    });
+
+    it("shows that the files are already gone instead of an error", async () => {
+        // What the server answers once the watch has collected the book: 404, so no deletion.
+        const {flow, job, deleteError, startPolling, unmount} = await mountReadyFlow(
+            async () => false
+        );
         await flow.deleteReadyJob();
 
         expect(startPolling).toHaveBeenCalledWith("public-job-id-123456");
@@ -733,9 +781,7 @@ describe("deleting a ready job", () => {
 
         expect(flow.workflow.value.status).toBe("expired");
         expect(deleteError.value).toBeNull();
-        scope.stop();
-        warn.mockRestore();
-        vi.unstubAllGlobals();
+        unmount();
     });
 });
 

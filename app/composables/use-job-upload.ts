@@ -187,8 +187,8 @@ export const useJobUpload = (options: UseJobUploadOptions = {}) => {
         if (code) {
             /*
              * A wrong, used or expired code, or a full watch, is refused here, before the audiobook
-             * is sent. The server still claims the code when it creates the job; that stays the
-             * final check.
+             * is sent, and so is a check that got no answer. The server still claims the code when
+             * it creates the job; that stays the final check.
              */
             progress.value = {...defaultProgress(), label: "Checking the watch code"};
             const rejection = await checkCode(code);

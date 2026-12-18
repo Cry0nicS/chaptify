@@ -14,15 +14,17 @@ export const validateWatchCode = (code: string): string | null =>
         ? null
         : `A watch code has ${WATCH_LINK_CODE_LENGTH} letters and digits, and never 0, 1, I, L or O. Check the code on your watch.`;
 
-/** A check that has not answered by then counts as no verdict, and the upload starts. */
+/** A check that has not answered by then counts as no verdict, and the upload does not start. */
 const WATCH_CODE_CHECK_TIMEOUT_MS = 10_000;
 
 /**
  * Asks the server, before any byte of the audiobook is sent, whether the code could be claimed
- * right now. Returns the rejection to show, or null to go ahead.
+ * right now. Returns the error to show, or null to go ahead.
  *
- * Only a definite verdict on the code stops the upload. A rate limit (429) or a network failure
- * does not, because the server checks the code again when it creates the job.
+ * A watch upload needs a passed check (issue #29, user story 8), so the upload starts only on
+ * `204`. A definite verdict (WATCH_CODE_INVALID, WATCH_LIBRARY_FULL) is returned as is; anything
+ * else (a rate limit, a timeout, a network failure, a server error) returns an error that asks the
+ * user to submit again.
  */
 export const checkWatchCode = async (
     watchCode: string,
@@ -42,6 +44,10 @@ export const checkWatchCode = async (
 
         return rejection.code === "WATCH_CODE_INVALID" || rejection.code === "WATCH_LIBRARY_FULL"
             ? rejection
-            : null;
+            : {
+                  code: "NETWORK_ERROR",
+                  message: "The watch code could not be checked.",
+                  guidance: "Nothing was uploaded. Try again in a moment."
+              };
     }
 };
