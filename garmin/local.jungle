@@ -1,0 +1,2 @@
+# Layered after monkey.jungle (`-f "monkey.jungle;local.jungle"`) to target the local server.
+base.excludeAnnotations = production

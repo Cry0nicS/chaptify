@@ -2,8 +2,9 @@ import type {OutputFormat, UploadJobResponse} from "#shared/utils/types";
 import type {FrontendApiError} from "../utils/api-errors";
 import {ref} from "vue";
 import {uploadJobResponseSchema} from "#shared/utils/schemas";
-import {toFrontendApiError} from "../utils/api-errors";
+import {guidanceForErrorCode, toFrontendApiError} from "../utils/api-errors";
 import {formatFileSize} from "../utils/format-file-size";
+import {checkWatchCode, normalizeWatchCode, validateWatchCode} from "../utils/watch-code";
 
 export interface UploadProgress {
     percent: number;
@@ -32,6 +33,8 @@ interface UploadOptions {
     outputFormat: OutputFormat;
     // Split-only field; omit for conversions (the convert endpoint rejects unknown fields).
     splitWithoutChapters?: boolean;
+    // Split-only: the code the watch shows; blank means no watch delivery.
+    watchCode?: string;
     timeoutMs?: number;
 }
 
@@ -65,6 +68,8 @@ interface UseJobUploadOptions {
     createXhr?: () => MinimalXhr;
     /** Upload target. Defaults to the split endpoint; the converter passes "/api/convert". */
     endpoint?: string;
+    /** Pre-upload check of a watch code; resolves to the rejection to show, or null to go ahead. */
+    checkWatchCode?: (watchCode: string) => Promise<FrontendApiError | null>;
 }
 
 const defaultProgress = (): UploadProgress => ({
@@ -106,6 +111,8 @@ export const useJobUpload = (options: UseJobUploadOptions = {}) => {
     const isUploading = ref(false);
     const activeXhr = ref<MinimalXhr | null>(null);
     const endpoint = options.endpoint || "/api/jobs";
+    const checkCode = options.checkWatchCode || checkWatchCode;
+    let aborted = false;
 
     const createXhr =
         options.createXhr ||
@@ -130,6 +137,7 @@ export const useJobUpload = (options: UseJobUploadOptions = {}) => {
         email,
         outputFormat,
         splitWithoutChapters,
+        watchCode,
         timeoutMs = 0
     }: UploadOptions): Promise<UploadResult> => {
         if (isUploading.value) {
@@ -145,6 +153,22 @@ export const useJobUpload = (options: UseJobUploadOptions = {}) => {
             };
         }
 
+        const code = normalizeWatchCode(watchCode ?? "");
+        const codeError = validateWatchCode(code);
+
+        if (codeError) {
+            return {
+                ok: false,
+                failure: {
+                    error: {
+                        code: "WATCH_CODE_INVALID",
+                        message: codeError,
+                        guidance: guidanceForErrorCode("WATCH_CODE_INVALID")
+                    }
+                }
+            };
+        }
+
         const formData = new FormData();
         formData.append("file", file);
         formData.append("email", email.trim());
@@ -152,9 +176,40 @@ export const useJobUpload = (options: UseJobUploadOptions = {}) => {
         if (splitWithoutChapters !== undefined) {
             formData.append("splitWithoutChapters", splitWithoutChapters ? "true" : "false");
         }
+        if (code) {
+            formData.append("watchCode", code);
+        }
 
         isUploading.value = true;
+        aborted = false;
         progress.value = defaultProgress();
+
+        if (code) {
+            /*
+             * A wrong, used or expired code, or a full watch, is refused here, before the audiobook
+             * is sent, and so is a check that got no answer. The server still claims the code when
+             * it creates the job; that stays the final check.
+             */
+            progress.value = {...defaultProgress(), label: "Checking the watch code"};
+            const rejection = await checkCode(code);
+
+            if (rejection || aborted) {
+                isUploading.value = false;
+
+                return {
+                    ok: false,
+                    failure: {
+                        error: rejection || {
+                            code: "NETWORK_ERROR",
+                            message: "The upload was canceled.",
+                            guidance: "Select an audiobook and start the upload again when ready."
+                        }
+                    }
+                };
+            }
+
+            progress.value = defaultProgress();
+        }
 
         return await new Promise<UploadResult>((resolve) => {
             const xhr = createXhr();
@@ -263,6 +318,8 @@ export const useJobUpload = (options: UseJobUploadOptions = {}) => {
     };
 
     const abortUpload = () => {
+        // Also stops an upload that is still waiting for its watch code check and has no XHR yet.
+        aborted = true;
         activeXhr.value?.abort();
     };
 

@@ -1,9 +1,9 @@
 import type {BackendConfig} from "./config";
 import type {JobRecord, JobRepository} from "./database";
 import {access, mkdir, rm, stat} from "node:fs/promises";
-import {basename, join} from "node:path";
+import {basename, join, relative} from "node:path";
 import {createChapterZip as createChapterZipDefault} from "./archive";
-import {runCleanup} from "./cleanup";
+import {purgeJob, runCleanup} from "./cleanup";
 import {normalizeBaseUrl} from "./config";
 import {PublicJobError} from "./errors";
 import {createSignedDownloadToken} from "./ids";
@@ -12,7 +12,8 @@ import {
     convertAudio as convertAudioDefault,
     inspectAudioFile as inspectAudioFileDefault,
     probeForConversion as probeForConversionDefault,
-    splitChapters as splitChaptersDefault
+    splitChapters as splitChaptersDefault,
+    splitLongChapters
 } from "./media";
 import {ensurePathInside, jobDirectory} from "./paths";
 
@@ -35,11 +36,14 @@ const safeDiagnostic = (error: unknown): string =>
     error instanceof Error ? error.name || "Error" : "Unknown error";
 
 const cleanupProcessingArtifacts = async (
+    jobs: JobRepository,
     internalId: string,
     chaptersDirectory: string | null,
     outputDirectory: string | null,
     removePath: typeof rm
 ) => {
+    jobs.deleteWatchChapters(internalId);
+
     for (const directory of [chaptersDirectory, outputDirectory]) {
         if (!directory) {
             continue;
@@ -104,7 +108,9 @@ export const deliverReadyEmail = async (
     jobs: JobRepository,
     job: JobRecord
 ): Promise<void> => {
-    if (!config.downloadSigningSecret) {
+    const watchBound = job.watchDeviceId !== null;
+    // A watch-bound job's email carries no link, so it needs no signing secret.
+    if (!watchBound && !config.downloadSigningSecret) {
         jobs.markEmailFailed(job.internalId, "missing_signing_secret");
         return;
     }
@@ -114,9 +120,11 @@ export const deliverReadyEmail = async (
         publicJobId: job.publicJobId,
         internalId: job.internalId,
         expiresAt: job.expiresAt || "",
-        signingSecret: config.downloadSigningSecret
+        signingSecret: config.downloadSigningSecret || ""
     });
-    const downloadUrl = `${normalizeBaseUrl(config.siteUrl || "http://localhost:3000")}/api/download/${token}`;
+    const downloadUrl = watchBound
+        ? null
+        : `${normalizeBaseUrl(config.siteUrl || "http://localhost:3000")}/api/download/${token}`;
 
     if (!job.email || !job.expiresAt || job.emailAttempts >= config.emailRetryAttempts) {
         jobs.markEmailFailed(job.internalId, "retry_limit_reached");
@@ -142,7 +150,7 @@ export const deliverReadyEmail = async (
         await mailgun.sendCompletionEmail({
             to: job.email,
             downloadUrl,
-            expiresInHours: config.jobRetentionHours
+            expiresInHours: watchBound ? config.watchRetentionHours : config.jobRetentionHours
         });
         // Only record success if the job is still ready, unexpired, email-pending, and owns this
         // lease. If cleanup expired/anonymized it during the send, do not claim a valid delivery.
@@ -280,13 +288,22 @@ export const processJob = async (
                 embeddedTitle: inspection.bookTitle,
                 segmented: inspection.segmented
             });
-            jobs.updateProgress(job.internalId, 20, 0, inspection.chapters.length);
+            // A watch gets MP3 files of at most watchMaxPartSeconds, kept in output/ with no ZIP.
+            const watchDeviceId = job.watchDeviceId;
+            const watchParts =
+                watchDeviceId === null
+                    ? null
+                    : splitLongChapters(inspection.chapters, config.watchMaxPartSeconds);
+            // Inspection already held the source chapters to maxChapters. Cutting adds at most
+            // maxAudiobookDurationSeconds / watchMaxPartSeconds files, so parts need no own cap.
+            const plan = watchParts ? {...inspection, chapters: watchParts} : inspection;
+            jobs.updateProgress(job.internalId, 20, 0, plan.chapters.length);
             const chapterPaths = await splitChapters(
                 config.storageRoot,
                 job.sourcePath,
-                chaptersDirectory,
-                inspection,
-                job.outputFormat,
+                watchDeviceId === null ? chaptersDirectory : outputDirectory,
+                plan,
+                watchDeviceId === null ? job.outputFormat : "mp3",
                 (currentChapter, totalChapters) => {
                     const progress = 20 + Math.floor((currentChapter / totalChapters) * 55);
                     jobs.updateProgress(job.internalId, progress, currentChapter, totalChapters);
@@ -294,28 +311,50 @@ export const processJob = async (
                 mediaOptions
             );
 
-            jobs.updateProgress(job.internalId, 82);
-            const archiveName = `${basename(job.displayFilename, `.${job.sourceFormat}`) || "chapters"}.zip`;
-            const zipPath = await createChapterZip(
-                config.storageRoot,
-                outputDirectory,
-                archiveName,
-                chapterPaths,
-                {
-                    signal: abortController.signal
+            if (watchParts && watchDeviceId !== null) {
+                const files = await Promise.all(
+                    watchParts.map(async (part, index) => {
+                        const path = chapterPaths[index]!;
+
+                        return {
+                            chapterIndex: part.chapterIndex,
+                            partIndex: part.partIndex,
+                            // As tagged on the file, punctuation included; not the file-name form.
+                            title: part.title,
+                            durationSeconds: part.end - part.start,
+                            sizeBytes: (await statPath(path)).size,
+                            relativePath: relative(config.storageRoot, path)
+                        };
+                    })
+                );
+                jobs.recordWatchChapters(job.internalId, watchDeviceId, files);
+                readyArtifactPath = outputDirectory;
+            } else {
+                jobs.updateProgress(job.internalId, 82);
+                const archiveName = `${basename(job.displayFilename, `.${job.sourceFormat}`) || "chapters"}.zip`;
+                const zipPath = await createChapterZip(
+                    config.storageRoot,
+                    outputDirectory,
+                    archiveName,
+                    chapterPaths,
+                    {
+                        signal: abortController.signal
+                    }
+                );
+                const zipStats = await statPath(zipPath);
+                if (zipStats.size === 0) {
+                    throw new PublicJobError("ZIP_CREATION_FAILED", "ZIP archive was empty");
                 }
-            );
-            const zipStats = await statPath(zipPath);
-            if (zipStats.size === 0) {
-                throw new PublicJobError("ZIP_CREATION_FAILED", "ZIP archive was empty");
+                readyArtifactPath = zipPath;
             }
-            readyArtifactPath = zipPath;
         }
 
         await dependencies.beforeMarkReady?.();
         const completedAt = new Date();
+        const retentionHours =
+            job.watchDeviceId === null ? config.jobRetentionHours : config.watchRetentionHours;
         const expiresAt = new Date(
-            completedAt.getTime() + config.jobRetentionHours * 60 * 60 * 1000
+            completedAt.getTime() + retentionHours * 60 * 60 * 1000
         ).toISOString();
         const markedReady = jobs.markReady(
             job.internalId,
@@ -331,6 +370,24 @@ export const processJob = async (
             return;
         }
         readyTransitionSucceeded = true;
+
+        // A watch book is held for days, not hours. Its files are on disk and already lower the
+        // free space new uploads are checked against, so the upload-time reservation ends here.
+        if (job.watchDeviceId !== null) {
+            jobs.releaseStorageReservation(job.internalId, completedAt.toISOString());
+        }
+
+        // The library skips a book still processing when it is removed or its watch forgotten
+        // (purging then would race this worker), so the purge happens here instead.
+        if (job.watchDeviceId !== null && jobs.isWatchBookDropped(job.internalId)) {
+            await purgeJob(
+                config.storageRoot,
+                jobs,
+                {internalId: job.internalId, outputPath: readyArtifactPath},
+                completedAt.toISOString()
+            );
+            return;
+        }
 
         await cleanupReadyIntermediates(
             job.internalId,
@@ -360,6 +417,7 @@ export const processJob = async (
                 jobId: job.publicJobId
             });
             await cleanupProcessingArtifacts(
+                jobs,
                 job.internalId,
                 chaptersDirectory,
                 outputDirectory,
@@ -379,6 +437,7 @@ export const processJob = async (
             new Date().toISOString()
         );
         await cleanupProcessingArtifacts(
+            jobs,
             job.internalId,
             chaptersDirectory,
             outputDirectory,
@@ -396,8 +455,8 @@ export const processJob = async (
 /**
  * Returns interrupted jobs to a clean queued state before the worker accepts new work.
  *
- * Jobs are recoverable only when their source upload still exists. Partial chapter files and ZIPs
- * are deleted first so the next claim starts from source media instead of reusing stale output.
+ * Jobs are recoverable only when their source upload still exists. Partial chapter files, ZIPs and
+ * watch file rows are deleted first so the next claim starts from source media instead of reusing stale output.
  */
 export const recoverInterruptedJobs = async (config: BackendConfig, jobs: JobRepository) => {
     const interruptedJobs = jobs.listProcessingJobs();
@@ -406,6 +465,7 @@ export const recoverInterruptedJobs = async (config: BackendConfig, jobs: JobRep
         const directory = jobDirectory(config.storageRoot, job.internalId);
         const chaptersDirectory = ensurePathInside(config.storageRoot, join(directory, "chapters"));
         const outputDirectory = ensurePathInside(config.storageRoot, join(directory, "output"));
+        jobs.deleteWatchChapters(job.internalId);
 
         try {
             await access(job.sourcePath);

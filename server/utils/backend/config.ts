@@ -61,7 +61,20 @@ const runtimeConfigSchema = z.object({
     mailgunKey: z.string().optional().default(""),
     mailgunSender: z.string().email().optional().or(z.literal("")),
     contactRecipient: z.string().email().optional().or(z.literal("")),
-    contactRateLimit: numericEnvSchema(5, 1)
+    contactRateLimit: numericEnvSchema(5, 1),
+    // Per hour: watch registrations per IP, and link codes per registered watch.
+    watchRegistrationRateLimit: numericEnvSchema(10, 1),
+    watchLinkCodeRateLimit: numericEnvSchema(10, 1),
+    // Per hour, per IP: watch codes the upload form may check before an upload starts.
+    watchCodeCheckRateLimit: numericEnvSchema(20, 1),
+    // Per hour, per watch: audio files fetched. A full sync of two max-size books, with retries.
+    watchAudioRateLimit: numericEnvSchema(1_000, 1),
+    // Watch-bound books one device may hold before it acknowledges them (queued, processing, ready).
+    watchMaxPendingBooks: numericEnvSchema(2, 1),
+    // Watch-bound books: hours an unsynced book is kept, and the longest single file sent to a watch
+    // (Garmin cannot resume a partial download, so a failed file is fetched again in full).
+    watchRetentionHours: numericEnvSchema(168, 1),
+    watchMaxPartSeconds: numericEnvSchema(3_600, 1)
 });
 
 export type BackendConfig = z.infer<typeof runtimeConfigSchema>;
@@ -173,6 +186,16 @@ export const validateProductionConfig = (
         if (!config.mailgunBaseUrl) {
             problems.push("NUXT_MAILGUN_BASE_URL is required");
         }
+    }
+
+    // The privacy page promises that an unsynced watch book is deleted within 7 days.
+    if (config.watchRetentionHours > 168) {
+        problems.push("NUXT_WATCH_RETENTION_HOURS must not exceed 168 (7 days)");
+    }
+
+    // Shorter parts multiply the files of one book past what a watch may fetch in an hour.
+    if (config.watchMaxPartSeconds < 300) {
+        problems.push("NUXT_WATCH_MAX_PART_SECONDS must be at least 300 (5 minutes)");
     }
 
     if (!config.siteUrl) {

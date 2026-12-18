@@ -15,12 +15,19 @@ export const PUBLIC_PROCESSING_ERROR_CODES = [
     "PROCESSING_FAILED",
     "ZIP_CREATION_FAILED",
     "STORAGE_CAPACITY_EXCEEDED",
-    "QUEUE_CAPACITY_EXCEEDED"
+    "QUEUE_CAPACITY_EXCEEDED",
+    "WATCH_CODE_INVALID",
+    "WATCH_LIBRARY_FULL"
 ] as const;
 
 export const DEFAULT_JOB_RETENTION_HOURS = 12;
 
-export const CONTACT_TOPICS = ["feature", "bug", "other"] as const;
+/** No 0/O, 1/I/L: the code is read off a small watch screen and typed by hand. */
+export const WATCH_LINK_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+
+export const WATCH_LINK_CODE_LENGTH = 6;
+
+export const CONTACT_TOPICS = ["feature", "bug", "copyright", "other"] as const;
 
 export const CONTACT_NAME_MAX_LENGTH = 100;
 

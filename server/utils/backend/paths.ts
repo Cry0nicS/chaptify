@@ -1,19 +1,58 @@
+import {Buffer} from "node:buffer";
 import {lstat, rm} from "node:fs/promises";
 import {basename, join, resolve, sep} from "node:path";
 
 const WINDOWS_RESERVED_NAMES = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 const UNSAFE_FILENAME_CHARACTERS = new Set(["<", ">", ":", '"', "/", "\\", "|", "?", "*"]);
 
-const replaceUnsafeFilenameCharacters = (value: string): string =>
+/**
+ * Longest name part taken from a title or an upload's file name, in UTF-8 bytes. Linux file systems
+ * stop at 255 bytes per name; the rest is left for the "NNN - " prefix, a duplicate's " (NNN)" and
+ * the extension.
+ */
+const MAX_FILENAME_TITLE_BYTES = 200;
+
+const MAX_CHAPTER_TITLE_LENGTH = 90;
+
+const graphemes = new Intl.Segmenter(undefined, {granularity: "grapheme"});
+
+/**
+ * Cuts text to at most `maxLength` UTF-16 units (and `maxBytes` UTF-8 bytes) between characters as
+ * a reader sees them, so the cut never leaves half an emoji or a letter without its accent. Empty
+ * when not even the first character fits (a letter under a hundred accents).
+ */
+export const truncateText = (
+    value: string,
+    maxLength: number,
+    maxBytes = Number.POSITIVE_INFINITY
+): string => {
+    let result = "";
+    let bytes = 0;
+
+    for (const {segment} of graphemes.segment(value)) {
+        bytes += Buffer.byteLength(segment);
+        if (result.length + segment.length > maxLength || bytes > maxBytes) {
+            break;
+        }
+
+        result += segment;
+    }
+
+    return result.trimEnd();
+};
+
+/** Blanks control characters, and the characters in `unsafe` when given. */
+const replaceUnsafeCharacters = (value: string, unsafe?: ReadonlySet<string>): string =>
     [...value]
         .map((character) => {
             const code = character.charCodeAt(0);
 
-            return code < 32 || code === 127 || UNSAFE_FILENAME_CHARACTERS.has(character)
-                ? " "
-                : character;
+            return code < 32 || code === 127 || unsafe?.has(character) ? " " : character;
         })
         .join("");
+
+const replaceUnsafeFilenameCharacters = (value: string): string =>
+    replaceUnsafeCharacters(value, UNSAFE_FILENAME_CHARACTERS);
 
 export const sanitizeDisplayFilename = (name: string): string => {
     const base = replaceUnsafeFilenameCharacters(basename(name || "audiobook"));
@@ -26,9 +65,22 @@ export const sanitizeDisplayFilename = (name: string): string => {
         return "audiobook";
     }
 
-    return normalized.slice(0, 120);
+    return truncateText(normalized, 120, MAX_FILENAME_TITLE_BYTES) || "audiobook";
 };
 
+/**
+ * A chapter title as a person reads it, for the audio title tag and the watch: one line, no control
+ * characters, punctuation kept. Empty when the chapter has no usable title.
+ */
+export const cleanChapterTitle = (title: string | null | undefined): string =>
+    truncateText(
+        replaceUnsafeCharacters(title || "")
+            .replace(/\s+/g, " ")
+            .trim(),
+        MAX_CHAPTER_TITLE_LENGTH
+    );
+
+/** The file-name form of a chapter title: also safe on Windows and within the name length limit. */
 export const sanitizeChapterTitle = (
     title: string | null | undefined,
     fallback: string
@@ -40,7 +92,7 @@ export const sanitizeChapterTitle = (
         .replace(/[. ]+$/g, "");
     const safe = normalized && !WINDOWS_RESERVED_NAMES.test(normalized) ? normalized : fallback;
 
-    return safe.slice(0, 90);
+    return truncateText(safe, MAX_CHAPTER_TITLE_LENGTH, MAX_FILENAME_TITLE_BYTES) || fallback;
 };
 
 export const buildChapterFilenames = (

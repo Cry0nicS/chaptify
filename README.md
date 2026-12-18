@@ -77,9 +77,23 @@ metadata, has no chapter requirement (so it also handles songs and clips), and r
 file. Once a job is ready, either flow offers a "Delete now" action to purge the file and revoke
 its links immediately rather than waiting for the 12-hour expiry.
 
-Active job recovery uses `sessionStorage` and stores only the public job ID. Email addresses,
-filenames, internal errors, download tokens, and temporary URLs are not persisted in browser
-storage.
+Garmin watch delivery is behind the website switch `NUXT_PUBLIC_WATCH_DELIVERY` (default `false`).
+While it is off, the upload form has no watch code field and the split result page shows a "Send to
+my Garmin (coming soon)" interest checkbox. With it on, the form takes the code a watch shows and
+the checkbox is gone; the two never appear together. The form normalises the code, refuses a
+malformed one, and asks `POST /api/watch-codes/check` before the upload starts, so a wrong code or
+a full watch library is reported before any audio is sent. A watch-bound job has no ZIP and no
+download link: the result page and the email tell the user to open Chaptify on the watch and choose
+"Sync now" on Wi-Fi, and the book is kept until the watch has collected it, for up to 7 days. See
+[docs/backend.md](docs/backend.md) for the API and [garmin/README.md](garmin/README.md) for the
+watch app.
+
+Active job recovery uses `sessionStorage` and stores the public job ID and the browser job-access
+token, under `chaptify.activeJob` on the main page and `chaptify.activeConvertJob` on `/convert`,
+so the two flows do not show each other's job. `chaptify.garminInterest` holds the public ID of the
+job whose "coming soon" box this tab ticked, so the tick survives a reload. Email addresses,
+filenames, internal errors, emailed download tokens, and temporary URLs are not persisted in
+browser storage.
 
 For local development, run the Nuxt API and frontend with `npm run dev`. Start `npm run worker:dev`
 in a second shell to process queued uploads and send completion emails.

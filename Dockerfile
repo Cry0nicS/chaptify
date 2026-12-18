@@ -38,7 +38,8 @@ ENV NODE_ENV=production
 ENV NUXT_STORAGE_ROOT=/data/chaptify
 
 # FFmpeg is the only extra runtime requirement; dependencies are prebuilt in the deps stage.
-RUN apk add --no-cache ffmpeg
+# `apk upgrade` picks up base-package fixes (busybox, openssl) the node image has not rebuilt for yet.
+RUN apk upgrade --no-cache && apk add --no-cache ffmpeg
 
 # Drop npm from the RUNTIME image only — the builder and deps stages above still need it, and this
 # stage never invokes it: every entrypoint is `node .output/<name>.mjs` and the healthcheck is

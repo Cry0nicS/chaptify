@@ -4,6 +4,7 @@ import {mkdir} from "node:fs/promises";
 import {join} from "node:path";
 import formidable, {errors as formidableErrors} from "formidable";
 import {z} from "zod";
+import {WATCH_LINK_CODE_ALPHABET, WATCH_LINK_CODE_LENGTH} from "../../../shared/utils/constants";
 import {PublicJobError} from "./errors";
 import {ensurePathInside} from "./paths";
 import {detectUploadExtension} from "./storage";
@@ -19,10 +20,34 @@ export const MULTIPART_OVERHEAD_BYTES = 1024 * 1024;
  * the allow-list in `parseUploadFields` are both derived from this list, so adding a client field
  * can never silently exceed the field budget again (which formidable reports as a 413).
  */
-export const UPLOAD_FIELD_NAMES = ["email", "outputFormat", "splitWithoutChapters"] as const;
+export const UPLOAD_FIELD_NAMES = [
+    "email",
+    "outputFormat",
+    "splitWithoutChapters",
+    "watchCode"
+] as const;
+
+const WATCH_CODE_PATTERN = `[${WATCH_LINK_CODE_ALPHABET}]{${WATCH_LINK_CODE_LENGTH}}`;
 
 const fieldsSchema = z.object({
-    email: z.string().email().max(320)
+    email: z.string().email().max(320),
+    // Blank means no watch; anything else must be a code a watch could have shown.
+    watchCode: z
+        .string()
+        .trim()
+        .toUpperCase()
+        .regex(new RegExp(`^(${WATCH_CODE_PATTERN})?$`))
+        .transform((code) => code || null)
+        .optional()
+});
+
+/** The body of `POST /api/watch-codes/check`: a code a watch could have shown, as a person types it. */
+export const watchCodeCheckSchema = z.object({
+    watchCode: z
+        .string()
+        .trim()
+        .toUpperCase()
+        .regex(new RegExp(`^${WATCH_CODE_PATTERN}$`))
 });
 
 export interface ParsedUpload {
@@ -197,6 +222,8 @@ export interface UploadFields {
     email: string;
     outputFormatValues: string[];
     splitWithoutChapters: boolean;
+    /** The code a watch displayed, or null when the upload is not watch-bound. */
+    watchCode: string | null;
 }
 
 export interface ConvertFields {
@@ -388,13 +415,20 @@ const singleValues = (raw: string | string[] | undefined): string[] =>
 
 /**
  * Validates that the multipart payload is exactly one audiobook file, one email, and at most one
- * each of the optional `outputFormat`/`splitWithoutChapters` fields — rejecting duplicate fields,
+ * each of the optional `outputFormat`/`splitWithoutChapters`/`watchCode` fields — rejecting duplicate fields,
  * extra fields, or extra files. Returns the singleton values; the caller resolves the output
  * format (which defaults to the detected extension) and validates the file itself.
  */
 export const parseUploadFields = (parsed: ParsedUpload): UploadFields => {
     const emailValues = singleValues(parsed.fields.email);
-    const {email} = fieldsSchema.parse({email: emailValues[0]});
+    const watchCodeValues = singleValues(parsed.fields.watchCode);
+    const fields = fieldsSchema.safeParse({email: emailValues[0], watchCode: watchCodeValues[0]});
+    if (!fields.success) {
+        throw fields.error.issues.some((issue) => issue.path[0] === "watchCode")
+            ? new PublicJobError("WATCH_CODE_INVALID")
+            : fields.error;
+    }
+    const {email, watchCode = null} = fields.data;
     const outputFormatValues = singleValues(parsed.fields.outputFormat);
     const splitWithoutChaptersValues = singleValues(parsed.fields.splitWithoutChapters);
     const allowedFieldNames = new Set<string>(UPLOAD_FIELD_NAMES);
@@ -408,6 +442,7 @@ export const parseUploadFields = (parsed: ParsedUpload): UploadFields => {
         emailValues.length !== 1 ||
         outputFormatValues.length > 1 ||
         splitWithoutChaptersValues.length > 1 ||
+        watchCodeValues.length > 1 ||
         Object.keys(parsed.files).length !== 1 ||
         Object.keys(parsed.fields).some((name) => !allowedFieldNames.has(name))
     ) {
@@ -423,7 +458,8 @@ export const parseUploadFields = (parsed: ParsedUpload): UploadFields => {
         email,
         outputFormatValues,
         // Multipart fields arrive as strings; treat only the explicit "true" as opt-in.
-        splitWithoutChapters: splitWithoutChaptersValues[0] === "true"
+        splitWithoutChapters: splitWithoutChaptersValues[0] === "true",
+        watchCode
     };
 };
 

@@ -1,5 +1,6 @@
+import {Buffer} from "node:buffer";
 import {access, mkdir, readFile, stat, writeFile} from "node:fs/promises";
-import {join} from "node:path";
+import {basename, join} from "node:path";
 import {describe, expect, it, vi} from "vitest";
 import {runCleanup} from "../../server/utils/backend/cleanup";
 
@@ -13,6 +14,7 @@ import {
 import {
     inspectAudioFile,
     splitChapters,
+    splitLongChapters,
     synthesizeSegments
 } from "../../server/utils/backend/media";
 
@@ -88,9 +90,61 @@ describe("synthetic ffmpeg end-to-end media", () => {
                 expect(probed.chapters || []).toHaveLength(0);
                 expect(Number(probed.format.duration)).toBeGreaterThan(1.5);
                 expect(Number(probed.format.duration)).toBeLessThan(2.5);
-                expect(tags.title).toBe(index === 0 ? "Intro One" : "Second Part");
+                // The tag keeps the title as embedded; only the file name above is sanitised.
+                expect(tags.title).toBe(index === 0 ? "Intro/One" : "Second: Part");
                 expect(tags.track).toBe(`${index + 1}/2`);
             }
+        }
+    );
+
+    it.each(["mp3", "m4b"] as const)(
+        "splits %s chapters whose titles are cut at an emoji or are long CJK text",
+        async (format) => {
+            const root = await makeStorageRoot();
+            const sourcePath = await createSyntheticAudiobook(root, format);
+            const inspection = await inspectAudioFile(sourcePath, format);
+            // 89 letters, then an emoji straddling the 90-character limit; 90 three-byte
+            // characters, whose file name would pass the 255-byte limit of Linux file systems; and
+            // one letter under 100 accents, a single character too long to keep, so the chapter
+            // is named after its place.
+            const titles = [
+                `${"a".repeat(89)}😀😀 tail`,
+                "章".repeat(90),
+                "章".repeat(90),
+                `Z${"\u0301".repeat(100)} Chapter One`
+            ];
+            const chapters = titles.map((title, index) => ({
+                title,
+                start: index,
+                end: index + 1
+            }));
+
+            const chapterPaths = await splitChapters(
+                root,
+                sourcePath,
+                join(root, "jobs", "long-titles", "chapters"),
+                {...inspection, chapters},
+                format,
+                () => {}
+            );
+
+            const names = chapterPaths.map((path) => basename(path));
+            expect(names[0]).toBe(`01 - ${"a".repeat(89)}.${format}`);
+            expect(names[3]).toBe(`04 - Chapter 04.${format}`);
+            expect(new Set(names).size).toBe(4);
+            for (const name of names) {
+                expect(Buffer.byteLength(name)).toBeLessThanOrEqual(255);
+            }
+
+            const tagged = await Promise.all(
+                chapterPaths.map(async (path) => (await probeMedia(path)).format.tags?.title)
+            );
+            expect(tagged).toEqual([
+                "a".repeat(89),
+                "章".repeat(90),
+                "章".repeat(90),
+                "Chapter 04"
+            ]);
         }
     );
 
@@ -262,6 +316,63 @@ describe("fixed-length segment synthesis", () => {
 
         expect(segments.map((segment) => segment.title)).toEqual(["Part 1", "Part 2", "Part 3"]);
         expect(segments.at(-1)).toEqual({title: "Part 3", start: 3600, end: 4000});
+    });
+});
+
+describe("watch part planning", () => {
+    it("names an untitled chapter after its own place in the book, even after a split chapter", () => {
+        const parts = splitLongChapters(
+            [
+                {title: null, start: 0, end: 4},
+                {title: null, start: 4, end: 5}
+            ],
+            2
+        );
+
+        expect(parts.map((part) => part.title)).toEqual([
+            "Chapter 1 (part 1)",
+            "Chapter 1 (part 2)",
+            "Chapter 2"
+        ]);
+    });
+
+    it("never cuts a long chapter's title inside a character, and keeps its punctuation", () => {
+        // The emoji straddles the 78 characters kept in front of the " (part n)" suffix.
+        const parts = splitLongChapters(
+            [
+                {title: `${"a".repeat(77)}😀 end`, start: 0, end: 3},
+                {title: "Part 1: What / Why?", start: 3, end: 4},
+                // One letter under 80 accents: a single character that fits a title, but not in
+                // front of the suffix.
+                {title: `Z${"\u0301".repeat(80)}`, start: 4, end: 7}
+            ],
+            1.5
+        );
+
+        expect(parts.map((part) => part.title)).toEqual([
+            `${"a".repeat(77)} (part 1)`,
+            `${"a".repeat(77)} (part 2)`,
+            "Part 1: What / Why?",
+            "Chapter 3 (part 1)",
+            "Chapter 3 (part 2)"
+        ]);
+    });
+
+    it("keeps a chapter exactly at the cap whole and cuts a longer one into contiguous parts", () => {
+        const parts = splitLongChapters(
+            [
+                {title: "At the cap", start: 0, end: 3_000},
+                {title: "Long", start: 3_000, end: 12_000}
+            ],
+            3_000
+        );
+
+        expect(parts.map(({title, start, end}) => [title, start, end])).toEqual([
+            ["At the cap", 0, 3_000],
+            ["Long (part 1)", 3_000, 6_000],
+            ["Long (part 2)", 6_000, 9_000],
+            ["Long (part 3)", 9_000, 12_000]
+        ]);
     });
 });
 

@@ -1,11 +1,21 @@
 import type {BackendConfig} from "./config";
-import type {JobRepository} from "./database";
+import type {JobRecord, JobRepository} from "./database";
 import {readdir, stat} from "node:fs/promises";
 import {join} from "node:path";
 import {ensurePathInside, safeRemoveInside} from "./paths";
 import {cleanupJobFiles} from "./storage";
 
 const ABANDONED_UPLOAD_AGE_MS = 60 * 60 * 1000;
+
+// A watch that never received a book is forgotten after this long without contact.
+const UNUSED_WATCH_DEVICE_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+// Stands in for the longest upload when NUXT_UPLOAD_MAX_SECONDS is 0, which means no time limit.
+// shortcut: link codes are then kept a fixed 24 h, track running uploads if one ever runs longer
+const UNBOUNDED_UPLOAD_SECONDS = 24 * 60 * 60;
+
+// The part of an upload its time limit does not cover: before the body starts and up to the claim.
+const LINK_CODE_CLAIM_MARGIN_MS = 5 * 60 * 1000;
 
 const cleanupAbandonedUploads = async (storageRoot: string, nowMs: number) => {
     const uploadsDirectory = ensurePathInside(storageRoot, join(storageRoot, "uploads"));
@@ -75,6 +85,40 @@ const cleanupOrphanJobDirectories = async (
 };
 
 /**
+ * Purges a job: deletes its files, marks it `expired` (revoking its download tokens and browser
+ * grants), and releases its storage reservation. Shared by the user-triggered delete route, the
+ * watch library and the cleanup expiry loop.
+ *
+ * Files go first, so a failed removal leaves the job `ready` for the next cleanup pass. Idempotent:
+ * only the call that actually moved the job to `expired` releases the reservation and returns true.
+ * The release is a no-op for a watch-bound job, which gave its reservation up when it became ready.
+ * A watch book purged before the watch confirmed every file also loses its file rows (chapter
+ * titles). Throws for any path outside the storage root.
+ */
+export const purgeJob = async (
+    storageRoot: string,
+    jobs: JobRepository,
+    job: Pick<JobRecord, "internalId" | "outputPath">,
+    now: string
+): Promise<boolean> => {
+    if (job.outputPath) {
+        await safeRemoveInside(storageRoot, job.outputPath);
+    }
+
+    await cleanupJobFiles(storageRoot, job.internalId);
+    // One transaction, so a crash cannot leave an expired book with its chapter titles.
+    return jobs.transaction(() => {
+        if (!jobs.markExpired(job.internalId, now)) {
+            return false;
+        }
+
+        jobs.releaseStorageReservation(job.internalId, now);
+        jobs.deleteUndeliveredWatchChapters();
+        return true;
+    });
+};
+
+/**
  * Removes expired ready output and failed-job leftovers from shared storage.
  *
  * Expired ready jobs lose their ZIP, job directory, and token hashes. Failed jobs keep their public
@@ -85,13 +129,17 @@ const normalizeCleanupConfig = (
     config: BackendConfig | string
 ): Pick<
     BackendConfig,
-    "storageRoot" | "orphanJobDirectoryMinAgeMinutes" | "browserDownloadGrantUsedGraceSeconds"
+    | "storageRoot"
+    | "orphanJobDirectoryMinAgeMinutes"
+    | "browserDownloadGrantUsedGraceSeconds"
+    | "uploadMaxSeconds"
 > =>
     typeof config === "string"
         ? {
               storageRoot: config,
               orphanJobDirectoryMinAgeMinutes: 30,
-              browserDownloadGrantUsedGraceSeconds: 300
+              browserDownloadGrantUsedGraceSeconds: 300,
+              uploadMaxSeconds: 7_200
           }
         : config;
 
@@ -109,17 +157,15 @@ export const runCleanup = async (
     jobs.expirePendingEmails(now);
     jobs.releaseExpiredStorageReservations(now);
     jobs.purgeBrowserDownloadGrants(now, grantUsedBefore);
-    const expiredJobs = jobs.listExpiredReadyJobs(now);
+    // Chapter titles of any expired book a purge did not get to drop (one interrupted mid-way).
+    jobs.deleteUndeliveredWatchChapters();
+    // Dropped and acknowledged watch books are normally purged at once; listing them here retries
+    // a failed purge.
+    const expiredJobs = [...jobs.listExpiredReadyJobs(now), ...jobs.listDroppedReadyWatchJobs()];
 
     for (const job of expiredJobs) {
         try {
-            if (job.outputPath) {
-                await safeRemoveInside(storageRoot, job.outputPath);
-            }
-
-            await cleanupJobFiles(storageRoot, job.internalId);
-            if (jobs.markExpired(job.internalId, now)) {
-                jobs.releaseStorageReservation(job.internalId, now);
+            if (await purgeJob(storageRoot, jobs, job, now)) {
                 jobs.purgeBrowserDownloadGrants(now, grantUsedBefore);
             }
         } catch (error) {
@@ -142,6 +188,16 @@ export const runCleanup = async (
             });
         }
     }
+
+    // A link code only has to be unexpired when its upload starts, and is claimed when the upload
+    // ends. So a code stays until no upload that started before its expiry can still be running.
+    const longestUploadMs =
+        (cleanupConfig.uploadMaxSeconds || UNBOUNDED_UPLOAD_SECONDS) * 1000 +
+        LINK_CODE_CLAIM_MARGIN_MS;
+    jobs.deleteStaleWatchRecords(
+        new Date(nowMs - longestUploadMs).toISOString(),
+        new Date(nowMs - UNUSED_WATCH_DEVICE_AGE_MS).toISOString()
+    );
 
     await cleanupAbandonedUploads(storageRoot, nowMs);
     await cleanupOrphanJobDirectories(

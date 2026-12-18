@@ -71,7 +71,14 @@ export const makeConfig = (storageRoot: string): BackendConfig => ({
     mailgunKey: "key-test",
     mailgunSender: "sender@example.test",
     contactRecipient: "operator@example.test",
-    contactRateLimit: 5
+    contactRateLimit: 5,
+    watchRegistrationRateLimit: 10,
+    watchLinkCodeRateLimit: 10,
+    watchCodeCheckRateLimit: 20,
+    watchAudioRateLimit: 1_000,
+    watchMaxPendingBooks: 2,
+    watchRetentionHours: 168,
+    watchMaxPartSeconds: 3_600
 });
 
 export const createRepository = async () => {

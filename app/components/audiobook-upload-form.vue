@@ -4,12 +4,17 @@ import type {FileValidationResult} from "../utils/file-validation";
 import {computed} from "vue";
 import {validateEmailAddress} from "../utils/email";
 import {validateAudiobookFile} from "../utils/file-validation";
+import {uploadFormCopy} from "../utils/job-copy";
+import {normalizeWatchCode, validateWatchCode} from "../utils/watch-code";
 
 const props = defineProps<{
     file: File | null;
     email: string;
     outputFormat: OutputFormat;
     splitWithoutChapters: boolean;
+    watchCode: string;
+    // Website switch: the watch code field only exists while watch delivery is on.
+    watchDelivery?: boolean;
     disabled?: boolean;
     isUploading?: boolean;
     uploadProgressLabel?: string;
@@ -20,6 +25,7 @@ const emit = defineEmits<{
     "update:email": [value: string];
     "update:outputFormat": [value: OutputFormat];
     "update:splitWithoutChapters": [value: boolean];
+    "update:watchCode": [value: string];
     "fileSelected": [file: File];
     "fileRemoved": [];
     "submit": [];
@@ -44,12 +50,29 @@ const emailError = computed(() => {
     return validateEmailAddress(props.email);
 });
 
+const onWatchCodeInput = (event: Event) => {
+    const input = event.target as HTMLInputElement;
+    const code = normalizeWatchCode(input.value);
+
+    // Vue leaves the field alone when the code did not change, so a typed space or dash would stay.
+    if (input.value !== code) {
+        input.value = code;
+    }
+
+    emit("update:watchCode", code);
+};
+
+const watchCodeError = computed(() => validateWatchCode(props.watchCode));
+const forWatch = computed(() => Boolean(props.watchDelivery && props.watchCode));
+const copy = computed(() => uploadFormCopy(forWatch.value));
+
 const fileValidation = computed<FileValidationResult>(() => validateAudiobookFile(props.file));
 const canSubmit = computed(
     () =>
         fileValidation.value.valid &&
         Boolean(props.email.trim()) &&
         !emailError.value &&
+        !watchCodeError.value &&
         !props.disabled &&
         !props.isUploading
 );
@@ -72,14 +95,13 @@ const canSubmit = computed(
                 :model-value="outputFormat"
                 :items="outputFormatItems"
                 orientation="horizontal"
-                :disabled="disabled || isUploading"
+                :disabled="disabled || isUploading || forWatch"
                 aria-describedby="output-format-help"
                 @update:model-value="onOutputFormatChange" />
             <p
                 id="output-format-help"
                 class="text-muted text-sm">
-                The format for the chapter files. If it differs from the uploaded audiobook,
-                Chaptify re-encodes the audio, which takes a little longer.
+                {{ copy.formatHelp }}
             </p>
         </div>
 
@@ -107,6 +129,42 @@ const canSubmit = computed(
             </div>
         </div>
 
+        <div
+            v-if="watchDelivery"
+            class="space-y-2">
+            <label
+                class="micro-label block"
+                for="watch-code">
+                Send to my Garmin (optional)
+            </label>
+            <UInput
+                id="watch-code"
+                :model-value="watchCode"
+                autocomplete="off"
+                autocapitalize="characters"
+                spellcheck="false"
+                placeholder="ABC234"
+                :disabled="disabled || isUploading"
+                :aria-invalid="Boolean(watchCodeError)"
+                aria-describedby="watch-code-help watch-code-error"
+                class="w-full"
+                :ui="{base: 'font-mono uppercase'}"
+                @input="onWatchCodeInput" />
+            <p
+                id="watch-code-help"
+                class="text-muted text-sm">
+                Open Chaptify on your watch, choose “Add a book” and type the code it shows. Leave
+                blank to get a ZIP as usual.
+            </p>
+            <p
+                v-if="watchCodeError"
+                id="watch-code-error"
+                class="text-error text-sm"
+                role="alert">
+                {{ watchCodeError }}
+            </p>
+        </div>
+
         <div class="space-y-2">
             <label
                 class="micro-label block"
@@ -127,7 +185,7 @@ const canSubmit = computed(
             <p
                 id="email-help"
                 class="text-muted text-sm">
-                Chaptify emails the temporary download link after processing finishes.
+                {{ copy.emailHelp }}
             </p>
             <p
                 v-if="emailError"

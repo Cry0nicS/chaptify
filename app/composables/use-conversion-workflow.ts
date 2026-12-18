@@ -57,7 +57,7 @@ export const useConversionWorkflow = () => {
         startPolling,
         stopPolling,
         transientError
-    } = useJobStatus();
+    } = useJobStatus({storageKey: "chaptify.activeConvertJob"});
     const {isDeleting, deleted, deleteError, runDeletion, resetDeletion} = useJobDeletion();
 
     const selectedFileDetails = computed(() => {
@@ -183,7 +183,8 @@ export const useConversionWorkflow = () => {
             completedAt: null,
             expiresAt: null,
             emailStatus: "pending",
-            error: null
+            error: null,
+            watchBound: false
         };
         workflow.value = {
             status: "queued",
@@ -240,8 +241,10 @@ export const useConversionWorkflow = () => {
             return;
         }
 
-        const removed = await runDeletion(workflow.value.job.jobId, activeJobAccessToken.value);
-        if (removed) {
+        const {jobId} = workflow.value.job;
+        const removed = await runDeletion(jobId, activeJobAccessToken.value);
+        // After "start over" the answer is for a job this page has left; stopping would hit the new one.
+        if (removed && activeJobId.value === jobId) {
             stopPolling();
         }
     };

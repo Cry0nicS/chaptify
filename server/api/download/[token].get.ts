@@ -1,7 +1,7 @@
-import {createReadStream} from "node:fs";
 import {stat} from "node:fs/promises";
 import {createBackendContext} from "../../utils/backend/context";
 import {describeJobDownload} from "../../utils/backend/download";
+import {sendFileStream} from "../../utils/backend/http";
 import {parseSignedDownloadToken, verifySignedDownloadToken} from "../../utils/backend/ids";
 import {ensurePathInside} from "../../utils/backend/paths";
 import {checkDownloadRateLimit, getClientIp} from "../../utils/backend/rate-limits";
@@ -39,6 +39,7 @@ export default defineEventHandler(async (event) => {
     if (
         !job?.outputPath ||
         !job.expiresAt ||
+        job.watchDeviceId !== null ||
         !verifySignedDownloadToken({
             token,
             internalId: job.internalId,
@@ -61,5 +62,5 @@ export default defineEventHandler(async (event) => {
     setHeader(event, "Content-Type", contentType);
     setHeader(event, "Content-Disposition", `attachment; filename="${filename.replace(/"/g, "")}"`);
 
-    return sendStream(event, createReadStream(artifactPath));
+    return sendFileStream(event, artifactPath);
 });

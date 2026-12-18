@@ -10,7 +10,7 @@ useSeo({
 });
 
 // Bump when the notice content changes.
-const lastUpdated = "21 July 2026";
+const lastUpdated = "17 December 2026";
 
 const shortVersion = [
     {
@@ -25,6 +25,10 @@ const shortVersion = [
     {
         icon: "i-lucide-file-audio",
         text: "Your uploaded audio and its download link are deleted after 12 hours."
+    },
+    {
+        icon: "i-lucide-watch",
+        text: "A book sent to your Garmin watch is deleted from our server as soon as the watch has it, and after 7 days at most."
     },
     {
         icon: "i-lucide-mail-x",
@@ -76,8 +80,25 @@ const processors = [
                             </span>
                             When you split or convert an audiobook, we receive the audio file and
                             the email address you enter. We use them to process the file and to
-                            email you the download link. The legal basis is performing the service
-                            you asked for.
+                            email you the download link, or to tell you a book is ready to sync to
+                            your watch. The legal basis is performing the service you asked for.
+                        </p>
+                        <p>
+                            <span class="text-highlighted font-semibold">
+                                Garmin watch delivery.
+                            </span>
+                            The Chaptify app on a Garmin watch needs no account. On first use the
+                            watch registers itself and receives a random identifier and a secret
+                            token, which stays in the app's storage on the watch. We store only a
+                            hash of that token, plus when the watch registered and last connected.
+                            When you choose "Add a book", the watch shows a short code that works
+                            once and expires after 10 minutes, and we store only its hash. If you
+                            enter that code when you upload, we link the book to that watch, cut it
+                            into MP3 chapter files, and the watch downloads them from our server
+                            when it syncs. The watch may not start that sync by itself: when the
+                            book is ready, open Chaptify on the watch and choose "Sync now" while
+                            the watch is on Wi-Fi. The legal basis is performing the service you
+                            asked for.
                         </p>
                         <p>
                             <span class="text-highlighted font-semibold">Download links.</span>
@@ -122,18 +143,61 @@ const processors = [
                             if you use the "Delete now" button.
                         </p>
                         <p>
+                            <span class="text-highlighted font-semibold">
+                                Books for your watch.
+                            </span>
+                            The chapter files for a watch are deleted as soon as the watch confirms
+                            it has all of them, and in any case 7 days after the book is ready,
+                            synced or not. Removing the book or choosing "Forget this watch" on the
+                            watch deletes them straight away, or as soon as preparing them finishes
+                            if the book is still being prepared. The "Delete now" button on the
+                            website deletes them too. The copy on your watch stays until you remove
+                            it there.
+                        </p>
+                        <p>
+                            <span class="text-highlighted font-semibold">
+                                Chapter titles for your watch.
+                            </span>
+                            So that the watch can list a book, we keep the book's chapter titles and
+                            lengths, but no audio. We delete them when you remove the book on the
+                            watch, when you choose "Forget this watch", and when the book is deleted
+                            or expires before the watch has all of its files. For a book the watch
+                            has collected, they stay until you remove the book on the watch or
+                            forget the watch.
+                        </p>
+                        <p>
+                            <span class="text-highlighted font-semibold">Your watch.</span>
+                            The watch record holds only the random identifier, the token hash, and
+                            when it registered, last connected, and was forgotten. It stays until
+                            you choose "Forget this watch"; uninstalling the app does not tell our
+                            server. "Forget this watch" makes the token permanently unusable and
+                            deletes the watch's codes and chapter titles at once. The record itself
+                            is deleted within minutes, or, if a book for that watch is still being
+                            prepared, as soon as that has finished. A watch that registered but
+                            never received a book is deleted after 30 days without contact.
+                        </p>
+                        <p>
+                            <span class="text-highlighted font-semibold">Watch codes.</span>
+                            A code stops working after 10 minutes or once it is used. We delete its
+                            hash about two hours later, because an upload that began in time may
+                            still be running, or at once when you choose "Forget this watch".
+                        </p>
+                        <p>
                             <span class="text-highlighted font-semibold">Your email.</span>
-                            We use it only to send you the download link, and delete it as soon as
-                            that email has been sent — or when the download link expires, if we
-                            could not deliver it.
+                            We use it only to send you the download link (or the "ready to sync"
+                            message for a watch book), and delete it as soon as that email has been
+                            sent — or when the download link expires, if we could not deliver it.
                         </p>
                         <p>
                             <span class="text-highlighted font-semibold">Upload record.</span>
                             To run and improve Chaptify, we keep only non-identifying service
-                            statistics about each upload — the book title from the filename, plus
-                            technical details like file size and duration. We use them only to
-                            operate the service; we never use them for marketing and never sell
-                            them.
+                            statistics about each upload — the book title from the filename, the
+                            title and author named in the file's tags, plus technical details like
+                            file size and duration. For a book sent to a watch, the record also
+                            notes when you removed it on the watch, and keeps an internal number for
+                            that watch, which points to nothing once the watch record is deleted. We
+                            use them only to operate the service; we never use them for marketing
+                            and never sell them.
                         </p>
                     </div>
                 </section>
@@ -172,7 +236,22 @@ const processors = [
                                     <span class="text-highlighted font-semibold">Active job</span>
                                     remembers the job you are processing so this tab can show its
                                     progress and let you download it, stored in session storage and
-                                    cleared when you close the tab.
+                                    cleared when you close the tab. The split page and the convert
+                                    page each remember their own job.
+                                </span>
+                            </li>
+                            <li class="flex gap-3">
+                                <UIcon
+                                    name="i-lucide-watch"
+                                    class="text-secondary mt-1 size-4 shrink-0" />
+                                <span>
+                                    <span class="text-highlighted font-semibold">
+                                        Garmin interest
+                                    </span>
+                                    remembers the job for which you ticked "Send to my Garmin
+                                    (coming soon)", so the tick is still shown after a reload. It
+                                    exists only while that box is offered, and is stored in session
+                                    storage and cleared when you close the tab.
                                 </span>
                             </li>
                         </ul>
@@ -182,6 +261,29 @@ const processors = [
                             information notice rather than a consent banner.
                         </p>
                     </div>
+                </section>
+
+                <section
+                    class="mt-12"
+                    aria-labelledby="privacy-copyright">
+                    <h2
+                        id="privacy-copyright"
+                        class="font-display text-highlighted text-3xl font-bold text-balance sm:text-4xl">
+                        Copyright and takedown
+                    </h2>
+                    <p class="text-toned mt-4">
+                        Chaptify processes only files its users upload, and keeps them briefly: 12
+                        hours for downloads, 7 days at most for watch books. If you believe a file
+                        processed by Chaptify infringes your copyright, send a notice through the
+                        <ULink
+                            to="/contact?topic=copyright"
+                            class="text-primary font-medium">
+                            contact page
+                        </ULink>
+                        with the topic "Copyright or takedown". Name the work, say how you hold the
+                        rights, and give an address for the reply. We delete any matching files
+                        still on our server and reply to you.
+                    </p>
                 </section>
 
                 <section

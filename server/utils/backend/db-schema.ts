@@ -130,7 +130,9 @@ export const openDatabase = (storageRoot: string): Database.Database => {
             source_path TEXT NOT NULL,
             download_token_hash TEXT,
             browser_job_access_token_hash TEXT,
-            split_without_chapters INTEGER NOT NULL DEFAULT 0
+            split_without_chapters INTEGER NOT NULL DEFAULT 0,
+            watch_device_id INTEGER,
+            watch_removed_at TEXT
         );
 
         CREATE TABLE IF NOT EXISTS storage_reservations (
@@ -174,6 +176,46 @@ export const openDatabase = (storageRoot: string): Database.Database => {
             uploaded_at TEXT NOT NULL,
             completed_at TEXT
         );
+
+        -- A watch is its own identity: no account, just a bearer token whose hash lives here.
+        CREATE TABLE IF NOT EXISTS watch_devices (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            public_device_id TEXT NOT NULL UNIQUE,
+            token_hash TEXT NOT NULL UNIQUE,
+            created_at TEXT NOT NULL,
+            last_seen_at TEXT,
+            revoked_at TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS watch_link_codes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            code_hash TEXT NOT NULL UNIQUE,
+            device_id INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            used_at TEXT
+        );
+
+        -- One row per audio file a watch-bound job keeps for its watch (no ZIP is built).
+        CREATE TABLE IF NOT EXISTS watch_chapters (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            public_chapter_id TEXT NOT NULL UNIQUE,
+            job_internal_id TEXT NOT NULL,
+            device_id INTEGER NOT NULL,
+            chapter_index INTEGER NOT NULL,
+            part_index INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            duration_seconds REAL NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            relative_path TEXT NOT NULL,
+            delivered_at TEXT
+        );
+
+        -- Demand gate for watch delivery (#41): one anonymous row per split job whose result page
+        -- ticked "Send to my Garmin (coming soon)". Deliberately holds nothing but the public job id.
+        CREATE TABLE IF NOT EXISTS garmin_interest (
+            public_job_id TEXT PRIMARY KEY
+        );
     `);
             ensureColumn(
                 database,
@@ -191,6 +233,8 @@ export const openDatabase = (storageRoot: string): Database.Database => {
                 "split_without_chapters",
                 "split_without_chapters INTEGER NOT NULL DEFAULT 0"
             );
+            ensureColumn(database, "jobs", "watch_device_id", "watch_device_id INTEGER");
+            ensureColumn(database, "jobs", "watch_removed_at", "watch_removed_at TEXT");
             ensureColumn(database, "upload_history", "segmented", "segmented INTEGER");
             ensureNullableUploadHistoryEmail(database);
             database
@@ -229,6 +273,13 @@ export const openDatabase = (storageRoot: string): Database.Database => {
             ON browser_download_grants(expires_at, used_at, internal_id);
         CREATE INDEX IF NOT EXISTS idx_upload_history_uploaded_at
             ON upload_history(uploaded_at);
+        CREATE INDEX IF NOT EXISTS idx_watch_link_codes_device ON watch_link_codes(device_id);
+        CREATE INDEX IF NOT EXISTS idx_jobs_watch_device ON jobs(watch_device_id, status);
+        CREATE INDEX IF NOT EXISTS idx_watch_chapters_job ON watch_chapters(
+            job_internal_id,
+            chapter_index,
+            part_index
+        );
     `);
         })
         .immediate();

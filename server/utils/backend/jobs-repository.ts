@@ -5,6 +5,7 @@ import type {
     PublicProcessingErrorCode
 } from "../../../shared/utils/types";
 import {serializePublicError} from "./errors";
+import {createPublicId} from "./ids";
 import {createUploadHistoryRepository} from "./upload-history-repository";
 
 /**
@@ -45,6 +46,8 @@ export interface JobRecord {
     downloadTokenHash: string | null;
     browserJobAccessTokenHash: string | null;
     splitWithoutChapters: boolean;
+    /** The linked watch's internal id, or null for an ordinary ZIP job. Never public. */
+    watchDeviceId: number | null;
 }
 
 export interface CreateJobInput {
@@ -60,6 +63,7 @@ export interface CreateJobInput {
     createdAt: string;
     browserJobAccessTokenHash: string;
     splitWithoutChapters: boolean;
+    watchDeviceId?: number | null;
 }
 
 export interface StorageReservationInput {
@@ -118,14 +122,50 @@ const rowToJob = (row: Record<string, unknown>): JobRecord => ({
         row.browser_job_access_token_hash === null
             ? null
             : String(row.browser_job_access_token_hash),
-    splitWithoutChapters: Number(row.split_without_chapters) === 1
+    splitWithoutChapters: Number(row.split_without_chapters) === 1,
+    watchDeviceId: row.watch_device_id == null ? null : Number(row.watch_device_id)
 });
+
+/** One audio file a watch-bound job keeps for its watch. Indexes are 0-based. */
+export interface WatchChapterInput {
+    chapterIndex: number;
+    partIndex: number;
+    title: string;
+    durationSeconds: number;
+    sizeBytes: number;
+    /** Relative to the storage root. */
+    relativePath: string;
+}
+
+export interface WatchChapterRecord extends WatchChapterInput {
+    chapterId: string;
+}
+
+// A watch-bound job (`j`) whose book was removed from the watch, or whose watch was forgotten: its
+// device is revoked, or already deleted by cleanup.
+const WATCH_BOOK_DROPPED = `j.watch_device_id IS NOT NULL AND (
+    j.watch_removed_at IS NOT NULL
+    OR NOT EXISTS (
+        SELECT 1 FROM watch_devices d WHERE d.id = j.watch_device_id AND d.revoked_at IS NULL
+    )
+)`;
+
+// A watch-bound job (`j`) whose book the watch has acknowledged: it confirmed every one of its files.
+export const WATCH_BOOK_DELIVERED = `(
+    SELECT COUNT(*) > 0 AND COUNT(c.delivered_at) = COUNT(*)
+    FROM watch_chapters c WHERE c.job_internal_id = j.internal_id
+)`;
 
 export const createJobRepository = (database: Database.Database) => {
     const history = createUploadHistoryRepository(database);
     const getByPublicIdStatement = database.prepare("SELECT * FROM jobs WHERE public_job_id = ?");
     const getByInternalIdStatement = database.prepare("SELECT * FROM jobs WHERE internal_id = ?");
     return {
+        /** Runs `work` in one SQLite transaction: a throw, or a crash, commits none of it. */
+        transaction<T>(work: () => T): T {
+            return database.transaction(work)();
+        },
+
         createJob(input: CreateJobInput) {
             database
                 .prepare(
@@ -145,9 +185,10 @@ export const createJobRepository = (database: Database.Database) => {
                         email_status,
                         source_path,
                         browser_job_access_token_hash,
-                        split_without_chapters
+                        split_without_chapters,
+                        watch_device_id
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, 'pending', ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, 'pending', ?, ?, ?, ?)
                 `
                 )
                 .run(
@@ -162,7 +203,8 @@ export const createJobRepository = (database: Database.Database) => {
                     input.createdAt,
                     input.sourcePath,
                     input.browserJobAccessTokenHash,
-                    input.splitWithoutChapters ? 1 : 0
+                    input.splitWithoutChapters ? 1 : 0,
+                    input.watchDeviceId ?? null
                 );
             history.recordCreated(input);
         },
@@ -319,9 +361,10 @@ export const createJobRepository = (database: Database.Database) => {
                             email_status,
                             source_path,
                             browser_job_access_token_hash,
-                            split_without_chapters
+                            split_without_chapters,
+                            watch_device_id
                         )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, 'pending', ?, ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, 'pending', ?, ?, ?, ?)
                     `
                     )
                     .run(
@@ -336,7 +379,8 @@ export const createJobRepository = (database: Database.Database) => {
                         input.createdAt,
                         input.sourcePath,
                         input.browserJobAccessTokenHash,
-                        input.splitWithoutChapters ? 1 : 0
+                        input.splitWithoutChapters ? 1 : 0,
+                        input.watchDeviceId ?? null
                     );
 
                 return true;
@@ -836,12 +880,32 @@ export const createJobRepository = (database: Database.Database) => {
         },
 
         /**
+         * Ready watch books nothing will fetch any more: removed from the watch, on a forgotten
+         * watch, or acknowledged. The purge normally happens at once; this is how cleanup retries
+         * one that failed.
+         */
+        listDroppedReadyWatchJobs(): JobRecord[] {
+            const rows = database
+                .prepare(
+                    `SELECT j.* FROM jobs j WHERE j.status = 'ready'
+                        AND (${WATCH_BOOK_DROPPED} OR ${WATCH_BOOK_DELIVERED})`
+                )
+                .all() as Array<Record<string, unknown>>;
+
+            return rows.map(rowToJob);
+        },
+
+        /**
          * Makes an expired job non-downloadable after file cleanup.
          *
          * Clearing both token hashes invalidates emailed links and browser-session downloads while
-         * preserving the public job record for status display.
+         * preserving the public job record for status display. Returns true only when this call
+         * moved the job to `expired`, so a repeat or racing call can skip follow-up work.
+         *
+         * `onlyFrom` moves the job only while it is still in that state: one statement takes a
+         * queued job out of the queue, so the worker cannot claim it afterwards.
          */
-        markExpired(internalId: string, now: string): boolean {
+        markExpired(internalId: string, now: string, onlyFrom: "queued" | null = null): boolean {
             const result = database
                 .prepare(
                     `
@@ -852,10 +916,10 @@ export const createJobRepository = (database: Database.Database) => {
                         email = NULL,
                         output_path = NULL,
                         completed_at = COALESCE(completed_at, ?)
-                    WHERE internal_id = ?
+                    WHERE internal_id = ? AND status <> 'expired' AND (? IS NULL OR status = ?)
                 `
                 )
-                .run(now, internalId);
+                .run(now, internalId, onlyFrom, onlyFrom);
             database
                 .prepare(
                     `
@@ -897,10 +961,14 @@ export const createJobRepository = (database: Database.Database) => {
             return rows.map(rowToJob);
         },
 
+        /**
+         * The jobs that may own a directory. An expired job owns none, so a directory its purge
+         * left behind is an orphan like any other.
+         */
         listKnownInternalIds(): string[] {
-            const rows = database.prepare("SELECT internal_id FROM jobs").all() as Array<{
-                internal_id: string;
-            }>;
+            const rows = database
+                .prepare("SELECT internal_id FROM jobs WHERE status <> 'expired'")
+                .all() as Array<{internal_id: string}>;
 
             return rows.map((row) => row.internal_id);
         },
@@ -921,6 +989,175 @@ export const createJobRepository = (database: Database.Database) => {
             // which is the exact gap the history invariant exists to close.
             history.syncFromJobs();
         },
+        /**
+         * Records the "Send to my Garmin (coming soon)" tick for a ready split job. Idempotent: a
+         * repeat tick, a reload, or a job that is not a ready split job changes nothing.
+         */
+        recordGarminInterest(publicJobId: string) {
+            database
+                .prepare(
+                    `
+                    INSERT OR IGNORE INTO garmin_interest (public_job_id)
+                    SELECT public_job_id FROM jobs
+                    WHERE public_job_id = ? AND kind = 'split' AND status = 'ready'
+                `
+                )
+                .run(publicJobId);
+        },
+
+        /**
+         * Ticks against finished split jobs completed in `[from, to)` — the #29 go/no-go input.
+         * Watch-bound jobs never show the tick, and only `markReady` sets `expires_at`, so a job
+         * purged before it finished is left out.
+         */
+        garminInterestRate(from: string, to: string) {
+            return database
+                .prepare(
+                    `
+                    SELECT COUNT(g.public_job_id) AS ticks, COUNT(*) AS finishedSplitJobs
+                    FROM jobs j
+                    LEFT JOIN garmin_interest g ON g.public_job_id = j.public_job_id
+                    WHERE j.kind = 'split'
+                        AND j.watch_device_id IS NULL
+                        AND j.status IN ('ready', 'expired')
+                        AND j.expires_at IS NOT NULL
+                        AND j.completed_at >= ? AND j.completed_at < ?
+                `
+                )
+                .get(from, to) as {ticks: number; finishedSplitJobs: number};
+        },
+
+        /** True when a watch-bound job's book was removed from the watch or its watch forgotten. */
+        isWatchBookDropped(internalId: string): boolean {
+            return (
+                database
+                    .prepare(
+                        `
+                    SELECT 1 FROM jobs j WHERE j.internal_id = ? AND ${WATCH_BOOK_DROPPED}
+                `
+                    )
+                    .get(internalId) !== undefined
+            );
+        },
+
+        /**
+         * Replaces a job's watch file rows, so a reprocessed job never lists a file twice. Callers
+         * pass them in playback order: the watch's chapter list pages by row id.
+         */
+        recordWatchChapters: database.transaction(
+            (internalId: string, deviceId: number, chapters: WatchChapterInput[]) => {
+                database
+                    .prepare("DELETE FROM watch_chapters WHERE job_internal_id = ?")
+                    .run(internalId);
+                const insert = database.prepare(`
+                    INSERT INTO watch_chapters (
+                        public_chapter_id, job_internal_id, device_id, chapter_index, part_index,
+                        title, duration_seconds, size_bytes, relative_path
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                `);
+                for (const chapter of chapters) {
+                    insert.run(
+                        createPublicId(),
+                        internalId,
+                        deviceId,
+                        chapter.chapterIndex,
+                        chapter.partIndex,
+                        chapter.title,
+                        chapter.durationSeconds,
+                        chapter.sizeBytes,
+                        chapter.relativePath
+                    );
+                }
+            }
+        ),
+
+        /** A job's watch files in playback order. */
+        listWatchChapters(internalId: string): WatchChapterRecord[] {
+            return database
+                .prepare(
+                    `
+                    SELECT public_chapter_id AS chapterId, chapter_index AS chapterIndex,
+                        part_index AS partIndex, title, duration_seconds AS durationSeconds,
+                        size_bytes AS sizeBytes, relative_path AS relativePath
+                    FROM watch_chapters
+                    WHERE job_internal_id = ?
+                    ORDER BY chapter_index, part_index
+                `
+                )
+                .all(internalId) as WatchChapterRecord[];
+        },
+
+        /**
+         * Deletes the watch rows nothing needs any more:
+         * - a forgotten watch, once none of its books is queued, processing or ready (the worker
+         *   and cleanup still read its row to purge those);
+         * - a watch that never had a book and was last seen before `devicesUnseenSince` (it
+         *   registers again by itself when it next asks for a code);
+         * - link codes, used or not, that expired before `codesExpiredBefore`, and the codes of a
+         *   deleted watch. The caller keeps `codesExpiredBefore` far enough back that no upload
+         *   started before a code expired can still be waiting to claim it.
+         */
+        deleteStaleWatchRecords: database.transaction(
+            (codesExpiredBefore: string, devicesUnseenSince: string) => {
+                database
+                    .prepare(
+                        `
+                        DELETE FROM watch_devices
+                        WHERE (
+                            revoked_at IS NOT NULL
+                            AND id NOT IN (
+                                SELECT watch_device_id FROM jobs
+                                WHERE watch_device_id IS NOT NULL
+                                    AND status IN ('queued', 'processing', 'ready')
+                            )
+                        ) OR (
+                            COALESCE(last_seen_at, created_at) <= ?
+                            AND id NOT IN (
+                                SELECT watch_device_id FROM jobs WHERE watch_device_id IS NOT NULL
+                            )
+                        )
+                    `
+                    )
+                    .run(devicesUnseenSince);
+                database
+                    .prepare(
+                        `
+                        DELETE FROM watch_link_codes
+                        WHERE expires_at <= ?
+                            OR device_id NOT IN (SELECT id FROM watch_devices)
+                    `
+                    )
+                    .run(codesExpiredBefore);
+            }
+        ),
+
+        deleteWatchChapters(internalId: string) {
+            database
+                .prepare("DELETE FROM watch_chapters WHERE job_internal_id = ?")
+                .run(internalId);
+        },
+
+        /**
+         * Drops the file rows (chapter titles) of every expired book the watch never fully
+         * confirmed: its files are gone, so the rows describe nothing. A delivered book keeps its
+         * rows, because the watch's library mirrors them. Covers the book just purged and any an
+         * interrupted purge left behind.
+         */
+        deleteUndeliveredWatchChapters() {
+            database
+                .prepare(
+                    `
+                    DELETE FROM watch_chapters
+                    WHERE job_internal_id IN (
+                        SELECT c.job_internal_id FROM watch_chapters c
+                        JOIN jobs j ON j.internal_id = c.job_internal_id
+                        WHERE c.delivered_at IS NULL AND j.status = 'expired'
+                    )
+                `
+                )
+                .run();
+        },
+
         recordHistoryInspection: history.recordInspection,
         listUploadHistory: history.list
     };
@@ -938,5 +1175,7 @@ export const toPublicJobStatus = (job: JobRecord) => ({
     completedAt: job.completedAt,
     expiresAt: job.expiresAt,
     emailStatus: job.emailStatus,
-    error: serializePublicError(job.publicErrorCode)
+    error: serializePublicError(job.publicErrorCode),
+    // Only whether a watch is linked; the device itself never leaves the server.
+    watchBound: job.watchDeviceId !== null
 });

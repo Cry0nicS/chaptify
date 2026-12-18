@@ -42,7 +42,9 @@ import {
  * browser job-access token, while only the token hash is stored.
  */
 export default defineEventHandler(async (event) => {
-    const {config, jobs} = await createBackendContext();
+    // A watch code only has to be unexpired when the upload starts, not when it finishes.
+    const startedAt = new Date();
+    const {config, database, jobs, watch} = await createBackendContext();
     const clientIp = getClientIp(event, config.trustProxy);
 
     if (jobs.countQueuedJobs() >= config.maxQueuedJobs) {
@@ -145,7 +147,7 @@ export default defineEventHandler(async (event) => {
             }
         );
         tempPaths = collectUploadedFilePaths(parsed.files);
-        const {file, originalFilename, email, outputFormatValues, splitWithoutChapters} =
+        const {file, originalFilename, email, outputFormatValues, splitWithoutChapters, watchCode} =
             parseUploadFields(parsed);
 
         tempPath = file.filepath;
@@ -205,39 +207,43 @@ export default defineEventHandler(async (event) => {
         const publicJobId = createPublicId();
         const jobAccessToken = createBrowserJobAccessToken();
         const createdAt = new Date().toISOString();
-        const created = jobs.createJobIfCapacity(
-            {
-                publicJobId,
-                internalId: storedUpload.internalId,
-                kind: "split",
-                displayFilename: storedUpload.displayFilename,
-                sourceFormat: storedUpload.sourceFormat,
-                outputFormat,
-                fileSize: storedUpload.fileSize,
-                email,
-                sourcePath: storedUpload.sourcePath,
-                createdAt,
-                browserJobAccessTokenHash: hashBrowserJobAccessToken(jobAccessToken),
-                splitWithoutChapters
-            },
-            config.maxQueuedJobs
-        );
-        if (!created) {
-            await cleanupJobFiles(config.storageRoot, storedUpload.internalId);
-            if (reservationOwnerId) {
-                jobs.releaseStorageReservation(reservationOwnerId, new Date().toISOString());
-            }
-            throw createError({
-                statusCode: 503,
-                statusMessage: "Queue capacity exceeded",
-                data: {
-                    error: {
-                        code: "QUEUE_CAPACITY_EXCEEDED",
-                        message: "The processing queue is full. Please try again later."
+        // One transaction: a refused insert un-claims the watch code, and a refused code (thrown as a
+        // PublicJobError) creates no job. Either way the catch below runs the usual abort path.
+        database.transaction(() => {
+            const watchDeviceId = watchCode
+                ? watch.claimLinkCodeForUpload(watchCode, new Date(), startedAt).id
+                : null;
+            const created = jobs.createJobIfCapacity(
+                {
+                    publicJobId,
+                    internalId: storedUpload.internalId,
+                    kind: "split",
+                    displayFilename: storedUpload.displayFilename,
+                    sourceFormat: storedUpload.sourceFormat,
+                    outputFormat,
+                    fileSize: storedUpload.fileSize,
+                    email,
+                    sourcePath: storedUpload.sourcePath,
+                    createdAt,
+                    browserJobAccessTokenHash: hashBrowserJobAccessToken(jobAccessToken),
+                    splitWithoutChapters,
+                    watchDeviceId
+                },
+                config.maxQueuedJobs
+            );
+            if (!created) {
+                throw createError({
+                    statusCode: 503,
+                    statusMessage: "Queue capacity exceeded",
+                    data: {
+                        error: {
+                            code: "QUEUE_CAPACITY_EXCEEDED",
+                            message: "The processing queue is full. Please try again later."
+                        }
                     }
-                }
-            });
-        }
+                });
+            }
+        })();
         setResponseStatus(event, 202);
 
         return {
@@ -263,7 +269,11 @@ export default defineEventHandler(async (event) => {
                     ? 413
                     : error.code === "STORAGE_CAPACITY_EXCEEDED"
                       ? 503
-                      : 415;
+                      : error.code === "WATCH_CODE_INVALID"
+                        ? 400
+                        : error.code === "WATCH_LIBRARY_FULL"
+                          ? 409
+                          : 415;
 
             throw createError({
                 statusCode,

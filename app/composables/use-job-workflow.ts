@@ -6,7 +6,9 @@ import {toFrontendApiError} from "../utils/api-errors";
 import {maskEmailAddress, validateEmailAddress} from "../utils/email";
 import {getAudiobookExtension, validateAudiobookFile} from "../utils/file-validation";
 import {formatFileSize} from "../utils/format-file-size";
+import {hasGarminInterest, rememberGarminInterest} from "../utils/garmin-interest";
 import {displayProcessingProgress} from "../utils/progress";
+import {normalizeWatchCode, validateWatchCode} from "../utils/watch-code";
 
 type WorkflowState =
     | {status: "idle"}
@@ -31,6 +33,13 @@ export const useJobWorkflow = () => {
     const email = ref("");
     const outputFormat = ref<OutputFormat>("mp3");
     const splitWithoutChapters = ref(false);
+    const watchCode = ref("");
+    // Website switch (NUXT_PUBLIC_WATCH_DELIVERY). Off: no code field, and no code is ever sent.
+    const watchDelivery = Boolean(useRuntimeConfig().public.watchDelivery);
+    const linkedWatchCode = computed(() =>
+        watchDelivery ? normalizeWatchCode(watchCode.value) : ""
+    );
+    const garminInterest = ref(false);
     const workflow = ref<WorkflowState>({status: "idle"});
     const pageError = ref<FrontendApiError | null>(null);
     const submittedEmail = ref<string | null>(null);
@@ -64,6 +73,7 @@ export const useJobWorkflow = () => {
         () =>
             fileValidation.value.valid &&
             !emailValidation.value &&
+            !validateWatchCode(linkedWatchCode.value) &&
             workflow.value.status !== "uploading"
     );
     const selectedFileDetails = computed(() => {
@@ -146,6 +156,11 @@ export const useJobWorkflow = () => {
             return;
         }
 
+        if (nextJob.status === "expired") {
+            // The files are gone, which is all a failed "Delete file now" was asking for.
+            deleteError.value = null;
+        }
+
         workflow.value = terminalStatusToWorkflow(nextJob);
     };
 
@@ -189,7 +204,8 @@ export const useJobWorkflow = () => {
             completedAt: null,
             expiresAt: null,
             emailStatus: "pending",
-            error: null
+            error: null,
+            watchBound: Boolean(linkedWatchCode.value)
         };
         workflow.value = {
             status: "queued",
@@ -247,9 +263,50 @@ export const useJobWorkflow = () => {
             return;
         }
 
-        const removed = await runDeletion(workflow.value.job.jobId, activeJobAccessToken.value);
+        const {jobId} = workflow.value.job;
+        const removed = await runDeletion(jobId, activeJobAccessToken.value);
+        if (activeJobId.value !== jobId) {
+            // The user started over while the request was out; it no longer belongs to this page.
+            return;
+        }
+
         if (removed) {
             stopPolling();
+            return;
+        }
+
+        // The files may be gone already: the watch collected the book, or the job expired while
+        // this page stayed open. Reading the status again shows that in place of the error.
+        startPolling(jobId);
+    };
+
+    /**
+     * Best-effort demand-gate tick (#41); the server records it at most once per job. Only a tick is
+     * reported, unticking is deliberately not tracked. The tab remembers the tick for a reload.
+     */
+    const setGarminInterest = async (ticked: boolean) => {
+        if (workflow.value.status !== "ready" || !activeJobAccessToken.value) {
+            return;
+        }
+
+        garminInterest.value = ticked;
+        rememberGarminInterest(
+            import.meta.client ? window.sessionStorage : undefined,
+            workflow.value.job.jobId,
+            ticked
+        );
+
+        if (!ticked) {
+            return;
+        }
+
+        try {
+            await $fetch(
+                `/api/jobs/${encodeURIComponent(workflow.value.job.jobId)}/garmin-interest`,
+                {method: "POST", body: {jobAccessToken: activeJobAccessToken.value}}
+            );
+        } catch {
+            // A lost tick only undercounts interest; it is not worth interrupting the user for.
         }
     };
 
@@ -266,7 +323,8 @@ export const useJobWorkflow = () => {
             file: selectedFile.value,
             email: email.value,
             outputFormat: outputFormat.value,
-            splitWithoutChapters: splitWithoutChapters.value
+            splitWithoutChapters: splitWithoutChapters.value,
+            watchCode: linkedWatchCode.value
         });
 
         if (result.ok) {
@@ -288,11 +346,18 @@ export const useJobWorkflow = () => {
         }
 
         stopPolling();
+        rememberGarminInterest(
+            import.meta.client ? window.sessionStorage : undefined,
+            activeJobId.value ?? "",
+            false
+        );
         clearActiveJob();
         selectedFile.value = null;
         email.value = "";
         outputFormat.value = "mp3";
         splitWithoutChapters.value = false;
+        watchCode.value = "";
+        garminInterest.value = false;
         submittedEmail.value = null;
         pageError.value = null;
         browserDownloadError.value = null;
@@ -306,6 +371,7 @@ export const useJobWorkflow = () => {
 
         if (recovered) {
             syncWorkflowFromJob(recovered);
+            garminInterest.value = hasGarminInterest(window.sessionStorage, recovered.jobId);
         }
     });
 
@@ -321,6 +387,9 @@ export const useJobWorkflow = () => {
         email,
         outputFormat,
         splitWithoutChapters,
+        watchCode,
+        watchDelivery,
+        garminInterest,
         workflow,
         pageError,
         visibleProgress,
@@ -343,6 +412,7 @@ export const useJobWorkflow = () => {
         onFileRemoved,
         downloadReadyJob,
         deleteReadyJob,
+        setGarminInterest,
         submitUpload,
         startOver
     };

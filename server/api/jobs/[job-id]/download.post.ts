@@ -1,18 +1,12 @@
 import {browserDownloadRequestSchema} from "../../../../shared/utils/schemas";
 import {createBackendContext} from "../../../utils/backend/context";
+import {readSmallJsonBody} from "../../../utils/backend/http";
 import {
     createBrowserDownloadGrantToken,
     hashBrowserDownloadGrantToken,
     hashBrowserJobAccessToken
 } from "../../../utils/backend/ids";
 import {checkDownloadRateLimit, getClientIp} from "../../../utils/backend/rate-limits";
-
-/**
- * Total time allowed to receive the small JSON body. Because the server-wide `requestTimeout` is
- * disabled to support large uploads, this route bounds its own body phase so a slow-drip client
- * cannot hold the connection open indefinitely.
- */
-const BODY_READ_TIMEOUT_MS = 10_000;
 
 /**
  * POST /api/jobs/:jobId/download creates a short-lived native download grant.
@@ -34,29 +28,10 @@ export default defineEventHandler(async (event) => {
     }
 
     const jobId = getRouterParam(event, "job-id") || "";
-    const request = event.node.req;
-    const bodyTimer = setTimeout(
-        () => request.destroy(new Error("Browser download request body timed out")),
-        BODY_READ_TIMEOUT_MS
+    // An unreadable body fails the schema like any other invalid one.
+    const parsedBody = browserDownloadRequestSchema.safeParse(
+        await readSmallJsonBody(event).catch(() => null)
     );
-    let rawBody: unknown;
-    try {
-        rawBody = await readBody(event);
-    } catch {
-        throw createError({
-            statusCode: 400,
-            statusMessage: "Invalid browser download request",
-            data: {
-                error: {
-                    code: "INVALID_BROWSER_ACCESS_TOKEN",
-                    message: "The browser download credential is invalid."
-                }
-            }
-        });
-    } finally {
-        clearTimeout(bodyTimer);
-    }
-    const parsedBody = browserDownloadRequestSchema.safeParse(rawBody);
 
     if (!parsedBody.success) {
         throw createError({
@@ -79,7 +54,8 @@ export default defineEventHandler(async (event) => {
         new Date().toISOString()
     );
 
-    if (!job?.outputPath || !job.expiresAt) {
+    // A watch-bound job keeps a folder of files for the watch, not a downloadable artifact.
+    if (!job?.outputPath || !job.expiresAt || job.watchDeviceId !== null) {
         throw createError({statusCode: 404, statusMessage: "Not found"});
     }
 

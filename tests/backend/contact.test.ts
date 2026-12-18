@@ -81,6 +81,27 @@ describe("contact form", () => {
         expect(payload.html).toBeUndefined();
     });
 
+    it("routes a copyright takedown request with its own subject", async () => {
+        const mocked = await import("mailgun.js");
+        const create = Reflect.get(mocked, "__mailgunCreate") as ReturnType<typeof vi.fn>;
+        create.mockClear();
+        create.mockResolvedValueOnce({});
+        const request = contactRequestSchema.parse({
+            name: "Rights Holder",
+            email: "legal@example.test",
+            topic: "copyright",
+            message: "Please take down a book a user sent to their watch."
+        });
+
+        await createMailgunService(makeConfig("unused-storage-root")).sendContactEmail({
+            ...request,
+            replyTo: request.email
+        });
+
+        const [, payload] = create.mock.calls[0] as [string, Record<string, unknown>];
+        expect(payload.subject).toBe("Chaptify contact: Copyright or takedown");
+    });
+
     it("fails without exposing details when the contact recipient is not configured", async () => {
         const service = createMailgunService({
             ...makeConfig("unused-storage-root"),
